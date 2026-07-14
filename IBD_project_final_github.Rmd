@@ -1,0 +1,3642 @@
+---
+title: "IBD_microbiome"
+author: "Shanlin Ke"
+date: "5/7/2023"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+############################ Part 0 data preprocess ####################################################
+########################### metabolome data ############################################
+##### Normalization
+```{r}
+rm(list=ls())
+library(MetaboDiff)
+library(readxl)
+library(vegan)
+library(ggplot2)
+library(plyr)
+library(cowplot)
+library(extrafont)
+library(reshape2)
+library(ggpubr)
+library(ade4)
+library(gclus)
+library(ape)
+library(ropls)
+setwd("/Users/shanlin/HMS_shanlin/Project/IBD/Data/Data_pool")
+dat1 <- "/Users/shanlin/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_metabolome_fecal_data.xlsx"
+dat2 <- "/Users/shanlin/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_metabolome_saliva_data.xlsx"
+dat3 <- "/Users/shanlin/HMS_shanlin/Project/IBD/Data/Data_pool/Orca_Metadata_Full.xlsx"
+
+fecal<- read_excel(path = dat1,sheet = "Peak Area Data")
+oral<- read_excel(path = dat2,sheet = "Peak Area Data")
+
+orca_ID <- read_excel(path = dat1,sheet = "Orca_sample")
+
+metaf<-read_excel(path = dat1,sheet = "meta")
+metao<-read_excel(path = dat2,sheet = "meta")
+
+##identify fecal samples of ORCA
+overlap1 = intersect(orca_ID$Sample_ID, metaf$SUBJECT_ID)
+metaf = metaf[metaf$SUBJECT_ID %in% overlap1,]
+
+overlap2 = intersect(metaf$PARENT_SAMPLE_NAME, fecal$PARENT_SAMPLE_NAME)
+fecal = fecal[fecal$PARENT_SAMPLE_NAME %in% overlap2,]
+
+# Function to remove columns with more than 90% missing values
+remove_columns <- function(df, threshold = 0.9) {
+  df_cleaned <- df[, colMeans(is.na(df)) < threshold]
+  return(df_cleaned)
+}
+
+# Remove columns with more than 90% missing values
+nfecal <- remove_columns(fecal[,-1], threshold = 0.9)
+noral <- remove_columns(oral[,-1], threshold = 0.9)
+
+#### log2 transformation #########
+nfecal<-log2(nfecal)
+noral<-log2(noral)
+
+
+
+##### Z-score
+z_scores<- function(df) {
+  z_scored_df <- as.data.frame(lapply(df, function(x) {
+    if (any(is.na(x))) {
+      mean_val <- mean(x, na.rm = TRUE)
+      sd_val <- sd(x, na.rm = TRUE)
+      z <- (x - mean_val) / sd_val
+      return(z)
+    } else {
+      z <- scale(x)
+      return(z)
+    }
+  }))
+  return(z_scored_df)
+}
+
+# Apply Z-score transformation to each column of the data frame
+znfecal <- z_scores(nfecal)
+znoral <- z_scores(noral)
+
+# Function to impute NAs with the minimum value in each column
+impute_with_min <- function(x) {
+  if (any(is.na(x))) {
+    non_missing_vals <- x[!is.na(x)]
+    if (length(non_missing_vals) > 0) {
+      min_val <- min(non_missing_vals)
+      return(ifelse(is.na(x), min_val, x))
+    } else {
+      return(x)  # No non-missing values, return column as is
+    }
+  } else {
+    return(x)  # No missing values, return column as is
+  }
+}
+
+
+# Apply the imputation function to each column of the data frame
+iznfecal <- as.data.frame(lapply(znfecal, impute_with_min))
+iznoral <- as.data.frame(lapply(znoral, impute_with_min))
+
+colnames(iznfecal) <- sub("^X", "", colnames(iznfecal))
+colnames(iznoral) <- sub("^X", "", colnames(iznoral))
+
+iznfecal<-as.matrix(iznfecal)
+iznoral<-as.matrix(iznoral)
+
+```
+
+
+######################### Part1 cohort infor Fig.1 #############################
+```{r}
+rm(list=ls())
+library(vegan)
+library(ape)
+library(ggplot2)
+library(ggpubr)
+library(tidyverse)
+library(readxl)
+library(cowplot)
+library(vegan)
+library(reshape2)
+library(extrafont)
+library(ggdist)
+
+
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Analysis/diversity")
+
+Res1 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_microbiome_all.xlsx"
+Res2 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/Orca_Metadata_Full.xlsx"
+
+dat1 <- read_excel(path = Res1,sheet = "Species_saliva")
+dat2 <- read_excel(path = Res1,sheet = "Species_tongue")
+dat3 <- read_excel(path = Res1,sheet = "Species_fecal")
+dat4 <- read_excel(path = Res2,sheet = "ORCA_meta_final")
+
+dat1 <- dat1 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat2 <- dat2 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat3 <- dat3 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+
+dat4<-dat4[,c(1,3,4,6,9,111)]
+names(dat4)[[1]]<-c("IDs")
+
+meta1<- dat4 %>% filter(IDs %in% dat1$IDs)
+meta2<- dat4 %>% filter(IDs %in% dat2$IDs)
+meta3<- dat4 %>% filter(IDs %in% dat3$IDs)
+
+dat1 <- merge(meta1, dat1, by = "IDs", all.x = TRUE)
+dat2 <- merge(meta2, dat2, by = "IDs", all.x = TRUE)
+dat3 <- merge(meta3, dat3, by = "IDs", all.x = TRUE)
+
+df1 <- dat1[!is.na(dat1[,4]), ]
+df2 <- dat2[!is.na(dat2[,4]), ]
+df3 <- dat3[!is.na(dat3[,4]), ]
+
+df1 <- df1 %>% distinct(IDs, .keep_all = TRUE)
+df2 <- df2 %>% distinct(IDs, .keep_all = TRUE)
+df3 <- df3 %>% distinct(IDs, .keep_all = TRUE)
+
+sum1 <- as.data.frame(table(df1$Diagnosis))
+sum2 <- as.data.frame(table(df2$Diagnosis))
+sum3 <- as.data.frame(table(df3$Diagnosis))
+
+sum1$Type<-c("Saliva")
+sum2$Type<-c("Tongue")
+sum3$Type<-c("Stool")
+microbiome<-rbind(sum1,sum2,sum3)
+names(microbiome)<-c("Group","Freq","Type")
+
+
+############################################## Fig 1bc######################################
+
+library(MetaboDiff)
+library(readxl)
+library(vegan)
+library(ggplot2)
+library(plyr)
+library(cowplot)
+library(extrafont)
+library(reshape2)
+library(ggpubr)
+library(ade4)
+library(gclus)
+library(ape)
+library(ropls)
+library(mixOmics)
+library(broom)
+library(ggrepel)
+
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool")
+
+dat1 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_metabolome_saliva_data.xlsx"
+dat2 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_metabolome_fecal_data.xlsx"
+dat3 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/Orca_Metadata_Full.xlsx"
+dat4 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_microbiome_all.xlsx"
+
+saliva<- read_excel(path = dat1,sheet = "Log_zscore")
+stool<- read_excel(path = dat2,sheet = "Log_zscore")
+
+meta1<-read_excel(path = dat1,sheet = "meta")
+meta2<-read_excel(path = dat2,sheet = "orca_meta")
+meta3<-read_excel(path = dat3,sheet = "ORCA_meta_final")
+
+meta1<-meta1[,c(1:2)]
+meta2<-meta2[,c(1:2)]
+meta3<-meta3[,c(1,3,4,6,9,111)]
+names(meta3)[[1]]<-c("SUBJECT_ID")
+
+meta1 <- merge(meta1, meta3, by = "SUBJECT_ID", all.x = TRUE)
+meta2 <- merge(meta2, meta3, by = "SUBJECT_ID", all.x = TRUE)
+
+chem1<- read_excel(path = dat1,sheet = "metabolites")
+chem2<- read_excel(path = dat2,sheet = "metabolites")
+
+chem<-unique(rbind(chem1,chem2))
+chem <- chem %>% distinct(Rename, .keep_all = TRUE)
+chem<-chem[,c(2,4,5,7)]
+names(chem)[[1]]<-c("metabolite")
+chem$SUPER_PATHWAY[is.na(chem$SUPER_PATHWAY)] <- "Unknown"
+
+saliva <- saliva[order(saliva$PARENT_SAMPLE_NAME), ]
+stool <- stool[order(stool$PARENT_SAMPLE_NAME), ]
+
+meta1 <- meta1[order(meta1$PARENT_SAMPLE_NAME), ]
+meta2 <- meta2[order(meta2$PARENT_SAMPLE_NAME), ]
+
+
+saliva<-cbind(meta1,saliva[,-1])
+stool<-cbind(meta2,stool[,-1])
+
+colnames(saliva)[8:ncol(saliva)] <- paste0("M", colnames(saliva)[8:ncol(saliva)])
+colnames(stool)[8:ncol(stool)] <- paste0("M", colnames(stool)[8:ncol(stool)])
+
+saliva <- saliva[!is.na(saliva[,5]), ]
+stool <- stool[!is.na(stool[,5]), ]
+
+
+saliva <- saliva %>% distinct(SUBJECT_ID, .keep_all = TRUE)
+stool <- stool %>% distinct(SUBJECT_ID, .keep_all = TRUE)
+
+sum1 <- as.data.frame(table(saliva$Diagnosis))
+sum2 <- as.data.frame(table(stool$Diagnosis))
+
+
+sum1$Type<-c("Saliva")
+sum2$Type<-c("Stool")
+
+metabolome<-rbind(sum1,sum2)
+names(metabolome)<-c("Group","Freq","Type")
+
+################
+
+p01<-PieDonut(microbiome, aes(Type, Group, count = Freq), title = "Cohort distribution")
+p02<-PieDonut(metabolome, aes(Type, Group, count = Freq), title = "Cohort distribution")
+
+```
+
+
+
+############################ Part 2 microbiome from different body sites  ######## Fig.2 ######################
+```{r}
+############# Fig 1  
+rm(list=ls())
+library(vegan)
+library(ape)
+library(ggplot2)
+library(ggpubr)
+library(tidyverse)
+library(readxl)
+library(cowplot)
+library(ggdist)
+library(gghalves)
+library(dplyr)
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Diversity")
+
+Res1 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_microbiome_all.xlsx"
+Res2 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/Orca_Metadata_Full.xlsx"
+
+dat1 <- read_excel(path = Res1,sheet = "Species_saliva")
+dat2 <- read_excel(path = Res1,sheet = "Species_tongue")
+dat3 <- read_excel(path = Res1,sheet = "Species_fecal")
+
+
+###alpha diversity oral 
+df<-dat1[,-c(1)]
+Shannon<-diversity(df,"shannon") #计算shannon.wiener指数
+Simpson<-diversity(df,"simpson") #
+Invsimp<-diversity(df, "inv")
+H<-diversity(df)
+S <- specnumber(df)
+J <- H/log(S)
+ds<-cbind(Shannon,Simpson)
+dss<-cbind(ds,Invsimp)
+dsss<-cbind(dss,J)
+dssss<-cbind(dsss,S)
+alpha_sa<-cbind(dat1[,c(1)],dssss)
+
+#################aplha diversity tongue #################
+df<-dat2[,-c(1)]
+Shannon<-diversity(df,"shannon") #计算shannon.wiener指数
+Simpson<-diversity(df,"simpson") #
+Invsimp<-diversity(df, "inv")
+H<-diversity(df)
+S <- specnumber(df)
+J <- H/log(S)
+ds<-cbind(Shannon,Simpson)
+dss<-cbind(ds,Invsimp)
+dsss<-cbind(dss,J)
+dssss<-cbind(dsss,S)
+alpha_to<-cbind(dat2[,c(1)],dssss)
+
+
+#################aplha diversity fecal #################
+df<-dat3[,-c(1)]
+Shannon<-diversity(df,"shannon") #计算shannon.wiener指数
+Simpson<-diversity(df,"simpson") #
+Invsimp<-diversity(df, "inv")
+H<-diversity(df)
+S <- specnumber(df)
+J <- H/log(S)
+ds<-cbind(Shannon,Simpson)
+dss<-cbind(ds,Invsimp)
+dsss<-cbind(dss,J)
+dssss<-cbind(dsss,S)
+alpha_fe<-cbind(dat3[,c(1)],dssss)
+
+alpha_sa$Type<-c("Saliva")
+alpha_to$Type<-c("Tongue")
+alpha_fe$Type<-c("Stool")
+
+alpha<-rbind(alpha_sa,alpha_to,alpha_fe)
+
+alpha$Type <- factor(alpha$Type,levels=unique(c("Saliva","Tongue","Stool")))
+
+my_comparisons <- list( c("Saliva", "Tongue"), c("Saliva", "Stool"), c("Tongue", "Stool"))
+
+
+## fig 1b alpha diversity from three body sites
+p01 <- ggplot(data = alpha, aes(x = Type, y = S, fill = Type))
+p01 <- p01 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p01 <- p01 + geom_boxplot(aes(fill = Type), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p01 <- p01 + geom_jitter(aes(x = as.numeric(Type) + 0.15), width = .03, height = 0, alpha = 0.2) 
+p01 <- p01 + theme_bw() 
+p01 <- p01 + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5)) 
+p01 <- p01 + scale_fill_brewer(palette = "Paired") 
+p01 <- p01 + ylab("Number of species") 
+p01 <- p01 + xlab("NULL") 
+p01 <- p01 + theme(legend.position = "none") 
+p01 <- p01 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test")
+
+
+
+############Beta diversity  PCOa plots for three body sites---Fig. 1c 
+library(vegan)
+library(ape)
+library(ggplot2)
+library(ggpubr)
+library(tidyverse)
+library(readxl)
+library(cowplot)
+library(reshape2)
+library(extrafont)
+library(Maaslin2)
+library(dplyr)
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Diversity")
+Res1 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_microbiome_all.xlsx"
+Res2 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_microbiome_all.xlsx"
+
+saliva <- read_excel(path = Res1,sheet = "Species_saliva")
+tongue <- read_excel(path = Res1,sheet = "Species_tongue")
+stool <- read_excel(path = Res1,sheet = "Species_fecal")
+
+
+# Get all unique species IDs from three body sites
+all_species <- unique(c(colnames(saliva)[2:ncol(saliva)], colnames(tongue)[2:ncol(tongue)], colnames(stool)[2:ncol(stool)]))
+# Function to align species IDs and fill missing species with 0 abundance
+align_species <- function(df, all_species) {
+  species_data <- df[, 2:ncol(df)]
+  aligned_species_data <- data.frame(matrix(0, nrow = nrow(df), ncol = length(all_species)))
+  colnames(aligned_species_data) <- all_species
+  aligned_species_data[, colnames(species_data)] <- species_data
+  return(aligned_species_data)
+}
+
+# Align species for saliva, tongue, and fecal samples
+saliva_aligned <- align_species(saliva, all_species)
+tongue_aligned <- align_species(tongue, all_species)
+stool_aligned <- align_species(stool, all_species)
+
+
+saliva_aligned$Type <- "Saliva"
+tongue_aligned$Type <- "Tongue"
+stool_aligned$Type <- "Stool"
+
+saliva_aligned <- saliva_aligned[, c("Type", names(saliva_aligned)[-ncol(saliva_aligned)])]
+tongue_aligned <- tongue_aligned[, c("Type", names(tongue_aligned)[-ncol(tongue_aligned)])]
+stool_aligned <- stool_aligned[, c("Type", names(stool_aligned)[-ncol(stool_aligned)])]
+
+
+microbiome<-rbind(saliva_aligned,tongue_aligned,stool_aligned)
+
+###roboust AD
+
+
+###roboust AD
+taxa<-microbiome[,-c(1)]
+meta<-microbiome[,c(1)]
+taxa <- taxa[rowSums(taxa != 0) > 0, ]
+
+mat <- decostand(taxa, "rclr")
+AD<-vegdist(mat,method="euclidean") 
+PCoA <- pcoa(AD,correction = "none",rn=NULL)#
+pc = as.data.frame(PCoA$vectors)
+
+PCoA.result <- cbind(meta,pc[,c(1,2)])
+
+b1 <-PCoA$values[,"Relative_eig"]
+
+pro1 = as.numeric(sprintf("%.3f",b1[1]))*100
+pro2 = as.numeric(sprintf("%.3f",b1[2]))*100
+
+
+xlab=paste("PCoA1(",pro1,"%)",sep="") 
+ylab=paste("PCoA2(",pro2,"%)",sep="")
+
+names(PCoA.result)<-c("Type","PCoA1","PCoA2")
+names(PCoA.result)<-c("Type","PCoA1","PCoA2")
+names(PCoA.result)<-c("Type","PCoA1","PCoA2")
+
+
+PCoA.result$Type <- factor(PCoA.result$Type,levels=unique(c("Saliva","Tongue","Stool")))
+
+p02<- ggplot(PCoA.result, aes(PCoA1, PCoA2, group = Type, color = Type, shape=Type))
+p02 <- p02 + geom_point(size=1.4)
+p02 <- p02 + theme_bw()
+p02 <- p02 + stat_ellipse(level = 0.95, show.legend = F,linetype = 2)
+p02 <- p02 + xlab(xlab)+ylab(ylab)+theme(panel.grid=element_blank())
+p02 <- p02 + scale_color_brewer(palette="Paired")
+p02 <- p02 + theme(legend.key.size = unit(0.4, "cm"))
+p02 <- p02 + theme(axis.text.x=element_text(colour="black",family="Arial",size=10), #设置x轴刻度标签的字体显示倾斜角度为15度，并向下调整1(hjust = 1)，字体簇为Arial大小为20
+                 axis.text.y=element_text(colour="black",family="Arial",size=10,face="plain"), #设置y轴刻度标签的字体簇，字体大小，字体样式为plain
+                 axis.title.x=element_text(family="Arial",size = 12,face="plain"),
+                 axis.title.y=element_text(family="Arial",size = 12,face="plain"),
+                 legend.position="none",
+                 panel.border = element_blank(),axis.line = element_line(colour = "black",size=0.3), #去除默认填充的灰色，并将x=0轴和y=0轴加粗显示(size=1)
+                 legend.text=element_text(face="italic", family="Arial", colour="black",  #设置图例的子标题的字体属性
+                                          size=8),
+                 legend.title=element_text(face="italic", family="Arial", colour="black", #设置图例的总标题的字体属性
+                                           size=8),
+                 panel.grid.major = element_blank(),   #不显示网格线
+                 panel.grid.minor = element_blank(),
+                 panel.background = element_rect(colour = "black", size = 0.5))
+p02 <- p02 + theme(legend.position = c(0.85, 0.15))
+
+
+########################### Metabolome diversity ####################
+
+library(MetaboDiff)
+library(readxl)
+library(vegan)
+library(ggplot2)
+library(plyr)
+library(cowplot)
+library(extrafont)
+library(reshape2)
+library(ggpubr)
+library(ade4)
+library(gclus)
+library(ape)
+library(ropls)
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool")
+dat1 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_metabolome_fecal_data.xlsx"
+dat2 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_metabolome_saliva_data.xlsx"
+
+stool<- read_excel(path = dat1,sheet = "Peak Area Data")
+saliva<- read_excel(path = dat2,sheet = "Peak Area Data")
+
+metast<-read_excel(path = dat1,sheet = "meta")
+metasa<-read_excel(path = dat2,sheet = "meta")
+
+orca_ID <- read_excel(path = dat1,sheet = "Orca_sample")
+
+##identify fecal samples of ORCA
+overlap1 = intersect(orca_ID$Sample_ID, metast$SUBJECT_ID)
+metast = metast[metast$SUBJECT_ID %in% overlap1,]
+
+overlap2 = intersect(metast$PARENT_SAMPLE_NAME, stool$PARENT_SAMPLE_NAME)
+stool = stool[stool$PARENT_SAMPLE_NAME %in% overlap2,]
+
+# Function to remove columns with more than 90% missing values
+remove_columns <- function(df, threshold = 0.9) {
+  df_cleaned <- df[, colMeans(is.na(df)) < threshold]
+  return(df_cleaned)
+}
+
+# Remove columns with more than 90% missing values
+nstool <- remove_columns(stool[,-1], threshold = 0.9)
+nsaliva <- remove_columns(saliva[,-1], threshold = 0.9)
+
+nstool[is.na(nstool)] <- 0
+nsaliva[is.na(nsaliva)] <- 0
+
+S_stool <- as.data.frame(specnumber(nstool))
+S_saliva <- as.data.frame(specnumber(nsaliva))
+
+S_stool<-cbind(stool[,1],S_stool)
+S_saliva<-cbind(saliva[,1],S_saliva)
+
+names(S_stool)<-c("ID","Richness")
+names(S_saliva)<-c("ID","Richness")
+
+S_stool$Type<-c("Stool")
+S_saliva$Type<-c("Saliva")
+
+metabolo_alpha<-rbind(S_stool,S_saliva)
+
+
+metabolo_alpha$Type <- factor(metabolo_alpha$Type,levels=unique(c("Saliva","Stool")))
+my_comparisons <- list( c("Saliva", "Stool"))
+color_palette <- c("#A6CEE3", "#B2DF8A")
+
+## fig 1b alpha diversity from three body sites
+p03 <- ggplot(data = metabolo_alpha, aes(x = Type, y = Richness, fill = Type))
+p03 <- p03 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p03 <- p03 + geom_boxplot(aes(fill = Type), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p03 <- p03 + geom_jitter(aes(x = as.numeric(Type) + 0.15), width = .03, height = 0, alpha = 0.2) 
+p03 <- p03 + theme_bw() 
+p03 <- p03 + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5)) 
+p03 <- p03 + scale_fill_manual(values = color_palette)
+p03 <- p03 + ylab("Number of metabolites") 
+p03 <- p03 + xlab("NULL") 
+p03 <- p03 + theme(legend.position = "none") 
+p03 <- p03 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test")
+
+
+################# PCOA plot on metabolome data #############
+
+metabl_saliva<-cbind(saliva[,1],nsaliva)
+metabl_stool<-cbind(stool[,1],nstool)
+
+all_metabolites <- unique(c(colnames(metabl_saliva)[2:ncol(metabl_saliva)],colnames(metabl_stool)[2:ncol(metabl_stool)]))
+# Function to align species IDs and fill missing species with 0 abundance
+align_metaboloits <- function(df, all_metabolites) {
+  metabolites_data <- df[, 2:ncol(df)]
+  aligned_metabolites_data <- data.frame(matrix(0, nrow = nrow(df), ncol = length(all_metabolites)))
+  colnames(aligned_metabolites_data) <- all_metabolites
+  aligned_metabolites_data[, colnames(metabolites_data)] <- metabolites_data
+  return(aligned_metabolites_data)
+}
+
+# Align species for saliva, tongue, and fecal samples
+saliva_aligned_me <- align_metaboloits(metabl_saliva, all_metabolites)
+stool_aligned_me <- align_metaboloits(metabl_stool, all_metabolites)
+
+saliva_aligned_me$Type <-c("Saliva") 
+stool_aligned_me$Type <-c("Stool") 
+
+saliva_aligned_me <- saliva_aligned_me[, c("Type", names(saliva_aligned_me)[-ncol(saliva_aligned_me)])]
+stool_aligned_me <- stool_aligned_me[, c("Type", names(stool_aligned_me)[-ncol(stool_aligned_me)])]
+
+metabolites<-rbind(saliva_aligned_me,stool_aligned_me)
+
+
+
+###roboust bray
+comp<-metabolites[,-c(1)]
+meta<-metabolites[,c(1)]
+comp <- comp[rowSums(comp != 0) > 0, ]
+
+BC<-vegdist(comp,method="bray") 
+PCoA <- pcoa(BC,correction = "none",rn=NULL)#
+pc = as.data.frame(PCoA$vectors)
+
+PCoA.result <- cbind(meta,pc[,c(1,2)])
+
+b1 <-PCoA$values[,"Relative_eig"]
+
+pro1 = as.numeric(sprintf("%.3f",b1[1]))*100
+pro2 = as.numeric(sprintf("%.3f",b1[2]))*100
+
+
+xlab=paste("PCoA1(",pro1,"%)",sep="") 
+ylab=paste("PCoA2(",pro2,"%)",sep="")
+
+names(PCoA.result)<-c("Type","PCoA1","PCoA2")
+
+
+PCoA.result$Type <- factor(PCoA.result$Type,levels=unique(c("Saliva","Stool")))
+shape_palette <- c(16, 15)
+
+p04<- ggplot(PCoA.result, aes(PCoA1, PCoA2, group = Type, color = Type, shape=Type))
+p04 <- p04 + geom_point(size=1.4)
+p04 <- p04 + theme_bw()
+p04 <- p04 + stat_ellipse(level = 0.95, show.legend = F,linetype = 2)
+p04 <- p04 + xlab(xlab)+ylab(ylab)+theme(panel.grid=element_blank())
+p04 <- p04 + scale_color_manual(values = color_palette)
+p04 <- p04 + scale_shape_manual(values = shape_palette)
+p04 <- p04 + theme(legend.key.size = unit(0.4, "cm"))
+p04 <- p04 + theme(axis.text.x=element_text(colour="black",family="Arial",size=10), #设置x轴刻度标签的字体显示倾斜角度为15度，并向下调整1(hjust = 1)，字体簇为Arial大小为20
+                 axis.text.y=element_text(colour="black",family="Arial",size=10,face="plain"), #设置y轴刻度标签的字体簇，字体大小，字体样式为plain
+                 axis.title.x=element_text(family="Arial",size = 12,face="plain"),
+                 axis.title.y=element_text(family="Arial",size = 12,face="plain"),
+                 panel.border = element_blank(),axis.line = element_line(colour = "black",size=0.3), #去除默认填充的灰色，并将x=0轴和y=0轴加粗显示(size=1)
+                 legend.text=element_text(face="italic", family="Arial", colour="black",  #设置图例的子标题的字体属性
+                                          size=8),
+                 legend.title=element_text(face="italic", family="Arial", colour="black", #设置图例的总标题的字体属性
+                                           size=8),
+                 panel.grid.major = element_blank(),   #不显示网格线
+                 panel.grid.minor = element_blank(),
+                 panel.background = element_rect(colour = "black", size = 0.5))
+p04 <- p04 + theme(legend.position = c(0.85, 0.15))
+
+
+
+############## upset plot  Fig. 1h ##################
+
+library(vegan)
+library(ape)
+library(ggplot2)
+library(ggpubr)
+library(tidyverse)
+library(readxl)
+library(cowplot)
+library(reshape2)
+library(extrafont)
+library(Maaslin2)
+library(dplyr)
+library(UpSetR)
+library(gridExtra)
+
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Diversity")
+Res1 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_microbiome_all.xlsx"
+
+saliva <- read_excel(path = Res1,sheet = "Species_saliva")
+tongue <- read_excel(path = Res1,sheet = "Species_tongue")
+fecal <- read_excel(path = Res1,sheet = "Species_fecal")
+taxonomy <- read_excel(path = Res1,sheet = "Taxonomy")
+taxonomy <- taxonomy[,c(6,1,5)]
+
+# Get all unique species IDs from two body sites
+ID_sa<-colnames(saliva)[2:ncol(saliva)]
+ID_to<-colnames(tongue)[2:ncol(tongue)]
+ID_fe<-colnames(fecal)[2:ncol(fecal)]
+
+
+all_species <- unique(c(colnames(saliva)[2:ncol(saliva)], colnames(tongue)[2:ncol(tongue)],colnames(fecal)[2:ncol(fecal)]))
+# Function to align species IDs and fill missing species with 0 abundance
+align_species <- function(df, all_species) {
+  species_data <- df[, 2:ncol(df)]
+  aligned_species_data <- data.frame(matrix(0, nrow = nrow(df), ncol = length(all_species)))
+  colnames(aligned_species_data) <- all_species
+  aligned_species_data[, colnames(species_data)] <- species_data
+  return(aligned_species_data)
+}
+
+# Align species for saliva, tongue, and fecal samples
+saliva_aligned <- align_species(saliva, all_species)
+tongue_aligned <- align_species(tongue, all_species)
+fecal_aligned <- align_species(fecal, all_species)
+
+color_palette <- c("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2")
+
+upsets <- data.frame(
+  Species = all_species,
+  Saliva = ifelse(all_species %in% ID_sa, 1, 0),
+  Tongue = ifelse(all_species %in% ID_to, 1, 0),
+  Stool = ifelse(all_species %in% ID_fe, 1, 0)
+)
+
+rownames(upsets) <- upsets$Species
+upsets <- upsets[, -1]
+
+
+p05<- upset(upsets, 
+      sets = c("Saliva", "Tongue", "Stool"), 
+      keep.order = TRUE, 
+      main.bar.color = color_palette,
+      sets.bar.color = c("#A6CEE3", "#1F78B4", "#B2DF8A"),
+      order.by = "freq",
+      empty.intersections = "on")
+
+pdf("IBD_Fig.1h.pdf", width = 8, height = 6)
+print(p05)
+dev.off()
+
+############## Ternary Plots, Fig.1i ##################
+library(ggtern)
+mean_sa <- colMeans(saliva_aligned)*100
+mean_to <- colMeans(tongue_aligned)*100
+mean_fe <- colMeans(fecal_aligned)*100
+
+result_sa <- data.frame(Species = colnames(saliva_aligned), Abundance = mean_sa)
+result_to <- data.frame(Species = colnames(tongue_aligned), Abundance = mean_to)
+result_fe <- data.frame(Species = colnames(fecal_aligned), Abundance = mean_fe)
+
+res_combined <- cbind(result_sa, result_to, result_fe)
+res_combined <-res_combined[,-c(3,5)]
+names(res_combined)<-c("Species","Saliva","Tongue","Fecal")
+
+res_combined$Mean <- rowMeans(res_combined[,-1])
+res_species <- merge(res_combined, taxonomy[,c(1,2)], by = "Species", all.x = TRUE)
+res_species$Species <- sub("^s__", "", res_species$Species)
+res_species$Phylum <- sub("^p__", "", res_species$Phylum)
+
+others1 <- res_species[res_species$Mean < 0.01, ]
+
+
+others_sum1 <- data.frame(
+  Species = "Others",
+  Saliva = sum(others1$Saliva),
+  Tongue = sum(others1$Tongue),
+  Fecal = sum(others1$Fecal),
+  Mean = mean(others1$Mean),
+  Phylum = "Others"  # Assign a default value for Phylum
+)
+
+res_species_filtered <- res_species[res_species$Mean >= 0.01, ]
+
+# Combine the "others" row with the filtered data frame
+res_species <- rbind(res_species_filtered, others_sum1)
+
+threshold_abundance <- 2  # Set your threshold for large mean abundance
+
+# Filter species with mean abundance greater than threshold
+large_species <- res_species$res_species[res_species$Mean > threshold_abundance, "Species"]
+
+custom_colors1 <- c(
+  "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b",
+  "#e377c2", "#7f7f7f", "#bcbd22", "#17becf", "#aec7e8", "#ffbb78",
+  "#98df8a", "#ff9896", "#d3d3d3"  # Color for "Others"
+)
+
+# Plotting the ternary plot with annotations at species 
+p06 <- ggtern(data = res_species, aes(x = Saliva, y = Tongue, z = Fecal)) +
+  geom_point(aes(size = Mean,fill=Phylum), shape = 21) +
+  scale_size_continuous(range = c(1, 10)) +
+  theme_rgbw() +  # Use a white background theme
+  theme_showsecondary() +  # Show secondary grid lines
+  theme(
+    legend.position = c(0.95, 0.6),  # Adjust the legend position inside the plot using normalized coordinates
+    legend.text = element_text(size = 5),  # Adjust legend text size
+    legend.key.size = unit(0.5, "cm")  # Adjust the size of legend keys
+  ) +
+  scale_fill_manual(values = custom_colors1)+
+  labs(x = "Saliva", y = "Tongue", z = "Fecal")
+
+# Add annotations for species with large abundances
+p06 <- p06 + geom_text(data = res_species[res_species$Mean > threshold_abundance, ],
+               aes(label = Species), 
+               color = "black", 
+               size = 3, 
+               hjust = -0.15, vjust = 0)
+ggsave("Fig.2i.pdf", plot = p04, width = 8, height = 6)
+
+
+
+
+plt1<-plot_grid(p01,p03,p02,p04,labels=c('d','e','f','g'),label_size = 12,label_fontface = "bold",label_fontfamily = "Arial",ncol=4,rel_widths = c(1,0.8,1,1))
+
+
+
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Diversity")
+save_plot("IBD_Fig2_v2.pdf", plt1, base_width =18,base_height =5)
+
+
+```
+
+
+
+
+
+###################### Part3 IBD figure #3 ###############################################
+############################ Fig3a-c: alpha diversity all samples  ##############################
+```{r}
+### ALpha diversity
+rm(list=ls())
+library(vegan)
+library(ape)
+library(ggplot2)
+library(ggpubr)
+library(tidyverse)
+library(readxl)
+library(cowplot)
+library(vegan)
+library(reshape2)
+library(extrafont)
+library(ggdist)
+
+
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Analysis/diversity")
+
+Res1 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_microbiome_all.xlsx"
+Res2 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/Orca_Metadata_Full.xlsx"
+
+dat1 <- read_excel(path = Res1,sheet = "Species_saliva")
+dat2 <- read_excel(path = Res1,sheet = "Species_tongue")
+dat3 <- read_excel(path = Res1,sheet = "Species_fecal")
+dat4 <- read_excel(path = Res2,sheet = "ORCA_meta_final")
+
+dat1 <- dat1 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat2 <- dat2 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat3 <- dat3 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+
+dat4<-dat4[,c(1,3,4,6,9,111)]
+names(dat4)[[1]]<-c("IDs")
+
+meta1<- dat4 %>% filter(IDs %in% dat1$IDs)
+meta2<- dat4 %>% filter(IDs %in% dat2$IDs)
+meta3<- dat4 %>% filter(IDs %in% dat3$IDs)
+
+dat1 <- merge(meta1, dat1, by = "IDs", all.x = TRUE)
+dat2 <- merge(meta2, dat2, by = "IDs", all.x = TRUE)
+dat3 <- merge(meta3, dat3, by = "IDs", all.x = TRUE)
+
+df1 <- dat1[!is.na(dat1[,4]), ]
+df2 <- dat2[!is.na(dat2[,4]), ]
+df3 <- dat3[!is.na(dat3[,4]), ]
+
+df1 <- df1 %>% distinct(IDs, .keep_all = TRUE)
+df2 <- df2 %>% distinct(IDs, .keep_all = TRUE)
+df3 <- df3 %>% distinct(IDs, .keep_all = TRUE)
+
+###alpha diversity oral 
+df<-df1[,-c(1:7)]
+Shannon<-diversity(df,"shannon") #计算shannon.wiener指数
+Simpson<-diversity(df,"simpson") #
+Invsimp<-diversity(df, "inv")
+H<-diversity(df)
+S <- specnumber(df)
+J <- H/log(S)
+ds<-cbind(Shannon,Simpson)
+dss<-cbind(ds,Invsimp)
+dsss<-cbind(dss,J)
+dssss<-cbind(dsss,S)
+alpha_sa<-cbind(df1[,c(1:7)],dssss)
+
+
+#################aplha diversity tongue #################
+df<-df2[,-c(1:7)]
+Shannon<-diversity(df,"shannon") #计算shannon.wiener指数
+Simpson<-diversity(df,"simpson") #
+Invsimp<-diversity(df, "inv")
+H<-diversity(df)
+S <- specnumber(df)
+J <- H/log(S)
+ds<-cbind(Shannon,Simpson)
+dss<-cbind(ds,Invsimp)
+dsss<-cbind(dss,J)
+dssss<-cbind(dsss,S)
+alpha_to<-cbind(df2[,c(1:7)],dssss)
+
+
+#################aplha diversity fecal #################
+df<-df3[,-c(1:7)]
+Shannon<-diversity(df,"shannon") #计算shannon.wiener指数
+Simpson<-diversity(df,"simpson") #
+Invsimp<-diversity(df, "inv")
+H<-diversity(df)
+S <- specnumber(df)
+J <- H/log(S)
+ds<-cbind(Shannon,Simpson)
+dss<-cbind(ds,Invsimp)
+dsss<-cbind(dss,J)
+dssss<-cbind(dsss,S)
+alpha_fe<-cbind(df3[,c(1:7)],dssss)
+
+
+alpha_sa$Diagnosis <- factor(alpha_sa$Diagnosis,levels=unique(c("CTRL","CD","CD_PSC","UC","UC_PSC")))
+alpha_to$Diagnosis <- factor(alpha_to$Diagnosis,levels=unique(c("CTRL","CD","CD_PSC","UC","UC_PSC")))
+alpha_fe$Diagnosis <- factor(alpha_fe$Diagnosis,levels=unique(c("CTRL","CD","CD_PSC","UC","UC_PSC")))
+
+my_comparisons <- list( c("CTRL", "CD"), c("CTRL", "CD_PSC"), c("CTRL", "UC"),c("CTRL", "UC_PSC"))
+
+##oral fecal
+p01 <- ggplot(data = alpha_sa, aes(x = Diagnosis, y = Shannon, fill = Diagnosis))
+p01 <- p01 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p01 <- p01 + geom_boxplot(aes(fill = Diagnosis), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p01 <- p01 + geom_jitter(aes(x = as.numeric(Diagnosis) + 0.15), width = .03, height = 0, alpha = 0.2) 
+p01 <- p01 + theme_bw() 
+p01 <- p01 + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5),
+    plot.title = element_text(size = 10, hjust = 0.5)) 
+p01 <- p01 + scale_fill_brewer(palette = "Paired") 
+p01 <- p01 + ylab("Shannon") 
+p01 <- p01 + xlab("NULL") 
+p01 <- p01 + theme(legend.position = "none") 
+p01 <- p01 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test")
+p01 <- p01 + ggtitle("Saliva")
+
+
+p02 <- ggplot(data = alpha_to, aes(x = Diagnosis, y = Shannon, fill = Diagnosis))
+p02 <- p02 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p02 <- p02 + geom_boxplot(aes(fill = Diagnosis), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p02 <- p02 + geom_jitter(aes(x = as.numeric(Diagnosis) + 0.15), width = .03, height = 0, alpha = 0.2) 
+p02 <- p02 + theme_bw() 
+p02 <- p02 + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5),
+    plot.title = element_text(size = 10, hjust = 0.5)) 
+p02 <- p02 + scale_fill_brewer(palette = "Paired") 
+p02 <- p02 + ylab("Shannon") 
+p02 <- p02 + xlab("NULL") 
+p02 <- p02 + theme(legend.position = "none") 
+p02 <- p02 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test")
+p02 <- p02 + ggtitle("Tongue")
+
+p03 <- ggplot(data = alpha_fe, aes(x = Diagnosis, y = Shannon, fill = Diagnosis))
+p03 <- p03 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p03 <- p03 + geom_boxplot(aes(fill = Diagnosis), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p03 <- p03 + geom_jitter(aes(x = as.numeric(Diagnosis) + 0.15), width = .03, height = 0, alpha = 0.2) 
+p03 <- p03 + theme_bw() 
+p03 <- p03 + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5),
+    plot.title = element_text(size = 10, hjust = 0.5)) 
+p03 <- p03 + scale_fill_brewer(palette = "Paired") 
+p03 <- p03 + ylab("Shannon") 
+p03 <- p03 + xlab("NULL") 
+p03 <- p03 + theme(legend.position = "none") 
+p03 <- p03 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test")
+p03 <- p03 + ggtitle("Stool")
+############# FIG.2d-f ###############
+###roboust AD
+taxa1<-df1[,-c(1:7)]
+taxa2<-df2[,-c(1:7)]
+taxa3<-df3[,-c(1:7)]
+
+meta1<-df1[,c(1:7)]
+meta2<-df2[,c(1:7)]
+meta3<-df3[,c(1:7)]
+
+taxa1 <- taxa1[rowSums(taxa1 != 0) > 0, ]
+taxa2 <- taxa2[rowSums(taxa2 != 0) > 0, ]
+taxa3 <- taxa3[rowSums(taxa3 != 0) > 0, ]
+
+mat1 <- decostand(taxa1, "rclr")
+mat2 <- decostand(taxa2, "rclr")
+mat3 <- decostand(taxa3, "rclr")
+
+AD1<-vegdist(mat1,method="euclidean") 
+AD2<-vegdist(mat2,method="euclidean") 
+AD3<-vegdist(mat3,method="euclidean") 
+
+dis1 <-as.dist(as.matrix(AD1))
+dis2 <-as.dist(as.matrix(AD2))
+dis3 <-as.dist(as.matrix(AD3))
+
+set.seed(123)
+permanova1 <- adonis2( dis1~ Diagnosis,data = df1, permutations=9999)
+permanova2 <- adonis2( dis2~ Diagnosis,data = df2, permutations=9999)
+permanova3 <- adonis2( dis3~ Diagnosis,data = df3, permutations=9999)
+    
+PCoA1 <- pcoa(AD1,correction = "none",rn=NULL)#
+PCoA2 <- pcoa(AD2,correction = "none",rn=NULL)#
+PCoA3 <- pcoa(AD3,correction = "none",rn=NULL)#
+
+pc1 = as.data.frame(PCoA1$vectors)
+pc2 = as.data.frame(PCoA2$vectors)
+pc3 = as.data.frame(PCoA3$vectors)
+
+PCoA.result1 <- cbind(meta1, pc1[,c(1,2)])
+PCoA.result2 <- cbind(meta2, pc2[,c(1,2)])
+PCoA.result3 <- cbind(meta3, pc3[,c(1,2)])
+
+names(PCoA.result1) <- c("IDs","Age","Gender","Diagnosis","Duration","Smoking","ID","PCoA1","PCoA2")
+names(PCoA.result2) <- c("IDs","Age","Gender","Diagnosis","Duration","Smoking","ID","PCoA1","PCoA2")
+names(PCoA.result3) <- c("IDs","Age","Gender","Diagnosis","Duration","Smoking","ID","PCoA1","PCoA2")
+
+b1 <-PCoA1$values[,"Relative_eig"]
+b2 <-PCoA2$values[,"Relative_eig"]
+b3 <-PCoA3$values[,"Relative_eig"]
+
+pro11 = as.numeric(sprintf("%.3f",b1[1]))*100
+pro12 = as.numeric(sprintf("%.3f",b1[2]))*100
+
+pro21 = as.numeric(sprintf("%.3f",b2[1]))*100
+pro22 = as.numeric(sprintf("%.3f",b2[2]))*100
+
+pro31 = as.numeric(sprintf("%.3f",b3[1]))*100
+pro32 = as.numeric(sprintf("%.3f",b3[2]))*100
+
+
+xlab1=paste("PCoA1(",pro11,"%)",sep="") 
+ylab1=paste("PCoA2(",pro12,"%)",sep="")
+
+xlab2=paste("PCoA1(",pro21,"%)",sep="") 
+ylab2=paste("PCoA2(",pro22,"%)",sep="")
+
+xlab3=paste("PCoA1(",pro31,"%)",sep="") 
+ylab3=paste("PCoA2(",pro32,"%)",sep="")
+
+
+PCoA.result1$Diagnosis <- factor(PCoA.result1$Diagnosis,levels=unique(c("CTRL","CD","CD_PSC","UC","UC_PSC")))
+PCoA.result2$Diagnosis <- factor(PCoA.result2$Diagnosis,levels=unique(c("CTRL","CD","CD_PSC","UC","UC_PSC")))
+PCoA.result3$Diagnosis <- factor(PCoA.result3$Diagnosis,levels=unique(c("CTRL","CD","CD_PSC","UC","UC_PSC")))
+
+p04<- ggplot(PCoA.result1, aes(PCoA1, PCoA2, group = Diagnosis, color = Diagnosis, shape=Diagnosis))
+p04 <- p04 + geom_point(size=1.4)
+p04 <- p04 + theme_bw()
+p04 <- p04 + stat_ellipse(level = 0.95, show.legend = F,linetype = 2)
+p04 <- p04 + xlab(xlab1)+ylab(ylab1)+theme(panel.grid=element_blank())
+p04 <- p04 + scale_color_brewer(palette="Paired")
+p04 <- p04 + theme(legend.key.size = unit(0.3, "cm"))
+p04 <- p04 + theme(axis.text.x=element_text(colour="black",family="Arial",size=10), #设置x轴刻度标签的字体显示倾斜角度为15度，并向下调整1(hjust = 1)，字体簇为Arial大小为20
+                 axis.text.y=element_text(colour="black",family="Arial",size=10,face="plain"), #设置y轴刻度标签的字体簇，字体大小，字体样式为plain
+                 axis.title.x=element_text(family="Arial",size = 12,face="plain"),
+                 axis.title.y=element_text(family="Arial",size = 12,face="plain"),
+                 legend.position="none",
+                 panel.border = element_blank(),axis.line = element_line(colour = "black",size=0.3), #去除默认填充的灰色，并将x=0轴和y=0轴加粗显示(size=1)
+                 legend.text=element_text(face="italic", family="Arial", colour="black",  #设置图例的子标题的字体属性
+                                          size=6),
+                 legend.title=element_text(face="italic", family="Arial", colour="black", #设置图例的总标题的字体属性
+                                           size=6),
+                 panel.grid.major = element_blank(),   #不显示网格线
+                 panel.grid.minor = element_blank(),
+                 panel.background = element_rect(colour = "black", size = 0.5))
+p04 <- p04 + annotate(geom="text", x=0, y=18, label="PERMONVA: P value = 0.053",color="Black")
+p04 <- p04 + theme(legend.position = c(0.88, 0.13))
+
+
+p05<- ggplot(PCoA.result2, aes(PCoA1, PCoA2, group = Diagnosis, color = Diagnosis, shape=Diagnosis))
+p05 <- p05 + geom_point(size=1.4)
+p05 <- p05 + theme_bw()
+p05 <- p05 + stat_ellipse(level = 0.95, show.legend = F,linetype = 2)
+p05 <- p05 + xlab(xlab2)+ylab(ylab2)+theme(panel.grid=element_blank())
+p05 <- p05 + scale_color_brewer(palette="Paired")
+p05 <- p05 + theme(legend.key.size = unit(0.3, "cm"))
+p05 <- p05 + theme(axis.text.x=element_text(colour="black",family="Arial",size=10), #设置x轴刻度标签的字体显示倾斜角度为15度，并向下调整1(hjust = 1)，字体簇为Arial大小为20
+                 axis.text.y=element_text(colour="black",family="Arial",size=10,face="plain"), #设置y轴刻度标签的字体簇，字体大小，字体样式为plain
+                 axis.title.x=element_text(family="Arial",size = 12,face="plain"),
+                 axis.title.y=element_text(family="Arial",size = 12,face="plain"),
+                 legend.position="none",
+                 panel.border = element_blank(),axis.line = element_line(colour = "black",size=0.3), #去除默认填充的灰色，并将x=0轴和y=0轴加粗显示(size=1)
+                 legend.text=element_text(face="italic", family="Arial", colour="black",  #设置图例的子标题的字体属性
+                                          size=6),
+                 legend.title=element_text(face="italic", family="Arial", colour="black", #设置图例的总标题的字体属性
+                                           size=6),
+                 panel.grid.major = element_blank(),   #不显示网格线
+                 panel.grid.minor = element_blank(),
+                 panel.background = element_rect(colour = "black", size = 0.5))
+p05 <- p05 + theme(legend.position = c(0.88, 0.13))
+p05 <- p05 + annotate(geom="text", x=0, y=18, label="PERMONVA: P value = 0.029",color="Black")
+
+p06<- ggplot(PCoA.result3, aes(PCoA1, PCoA2, group = Diagnosis, color = Diagnosis, shape=Diagnosis))
+p06 <- p06 + geom_point(size=1.4)
+p06 <- p06 + theme_bw()
+p06 <- p06 + stat_ellipse(level = 0.95, show.legend = F,linetype = 2)
+p06 <- p06 + xlab(xlab3)+ylab(ylab3)+theme(panel.grid=element_blank())
+p06 <- p06 + scale_color_brewer(palette="Paired")
+p06 <- p06 + theme(legend.key.size = unit(0.3, "cm"))
+p06 <- p06 + theme(axis.text.x=element_text(colour="black",family="Arial",size=10), #设置x轴刻度标签的字体显示倾斜角度为15度，并向下调整1(hjust = 1)，字体簇为Arial大小为20
+                 axis.text.y=element_text(colour="black",family="Arial",size=10,face="plain"), #设置y轴刻度标签的字体簇，字体大小，字体样式为plain
+                 axis.title.x=element_text(family="Arial",size = 12,face="plain"),
+                 axis.title.y=element_text(family="Arial",size = 12,face="plain"),
+                 legend.position="none",
+                 panel.border = element_blank(),axis.line = element_line(colour = "black",size=0.3), #去除默认填充的灰色，并将x=0轴和y=0轴加粗显示(size=1)
+                 legend.text=element_text(face="italic", family="Arial", colour="black",  #设置图例的子标题的字体属性
+                                          size=6),
+                 legend.title=element_text(face="italic", family="Arial", colour="black", #设置图例的总标题的字体属性
+                                           size=6),
+                 panel.grid.major = element_blank(),   #不显示网格线
+                 panel.grid.minor = element_blank(),
+                 panel.background = element_rect(colour = "black", size = 0.5))
+p06 <- p06 + theme(legend.position = c(0.88, 0.13))
+p06 <- p06 + annotate(geom="text", x=0, y=15, label="PERMONVA: P value = 0.172",color="Black")
+
+######FIG.2g maaslin2 associations ##########################
+spec1<-df1 %>% filter(Diagnosis == "CD" | Diagnosis == "CTRL")
+spec2<-df1 %>% filter(Diagnosis == "CD_PSC" | Diagnosis == "CTRL")
+spec3<-df1 %>% filter(Diagnosis == "UC" | Diagnosis == "CTRL")
+spec4<-df1 %>% filter(Diagnosis == "UC_PSC" | Diagnosis == "CTRL")
+spec5<-df1 %>% filter(Diagnosis == "UC_PSC" | Diagnosis == "UC")
+
+spec6<-df2 %>% filter(Diagnosis == "CD" | Diagnosis == "CTRL")
+spec7<-df2 %>% filter(Diagnosis == "CD_PSC" | Diagnosis == "CTRL")
+spec8<-df2 %>% filter(Diagnosis == "UC" | Diagnosis == "CTRL")
+spec9<-df2 %>% filter(Diagnosis == "UC_PSC" | Diagnosis == "CTRL")
+spec10<-df2 %>% filter(Diagnosis == "UC_PSC" | Diagnosis == "UC")
+
+spec11<-df3 %>% filter(Diagnosis == "CD" | Diagnosis == "CTRL")
+spec12<-df3 %>% filter(Diagnosis == "UC" | Diagnosis == "CTRL")
+
+spec1$Diagnosis = factor(spec1$Diagnosis,levels = c("CTRL", "CD"))
+spec2$Diagnosis = factor(spec2$Diagnosis,levels = c("CTRL", "CD_PSC"))
+spec3$Diagnosis = factor(spec3$Diagnosis,levels = c("CTRL", "UC"))
+spec4$Diagnosis = factor(spec4$Diagnosis,levels = c("CTRL", "UC_PSC"))
+spec5$Diagnosis = factor(spec5$Diagnosis,levels = c("UC", "UC_PSC"))
+spec6$Diagnosis = factor(spec6$Diagnosis,levels = c("CTRL", "CD"))
+spec7$Diagnosis = factor(spec7$Diagnosis,levels = c("CTRL", "CD_PSC"))
+spec8$Diagnosis = factor(spec8$Diagnosis,levels = c("CTRL", "UC"))
+spec9$Diagnosis = factor(spec9$Diagnosis,levels = c("CTRL", "UC_PSC"))
+spec10$Diagnosis = factor(spec10$Diagnosis,levels = c("UC", "UC_PSC"))
+spec11$Diagnosis = factor(spec11$Diagnosis,levels = c("CTRL", "CD"))
+spec12$Diagnosis = factor(spec12$Diagnosis,levels = c("CTRL", "UC"))
+
+
+species_list<-list(spec1,spec2,spec3,spec4,spec5,spec6,spec7,spec8,spec9,spec10,spec11,spec12)
+##### maaslin2 
+for (i in 1:length(species_list)){
+  table<-species_list[[i]]
+  table <- table %>% distinct(IDs, .keep_all = TRUE)
+  rownames(table) <- table$IDs
+  meta<-table[,c(1:7)]
+  species<-table[,-c(1:7)]
+  species<-species[colSums(species!=0) >= 1]
+  set.seed(123)
+  setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Species/Maaslin2")
+  fit_data = Maaslin2(
+  input_data = species,
+  input_metadata = meta,
+  output = paste0("IBD_maaslin_species_", i),
+  fixed_effects = c("Diagnosis","Age","Gender","Smoking"),
+  reference = c("Smoking,Never"))
+}
+
+###################### load significant results ######################
+result1<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Species/Maaslin2/IBD_maaslin_species_1/all_results.tsv", header=T)
+result2<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Species/Maaslin2/IBD_maaslin_species_2/all_results.tsv", header=T)
+result3<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Species/Maaslin2/IBD_maaslin_species_3/all_results.tsv", header=T)
+result4<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Species/Maaslin2/IBD_maaslin_species_4/all_results.tsv", header=T)
+result5<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Species/Maaslin2/IBD_maaslin_species_5/all_results.tsv", header=T)
+result6<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Species/Maaslin2/IBD_maaslin_species_6/all_results.tsv", header=T)
+result7<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Species/Maaslin2/IBD_maaslin_species_7/all_results.tsv", header=T)
+result8<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Species/Maaslin2/IBD_maaslin_species_8/all_results.tsv", header=T)
+result9<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Species/Maaslin2/IBD_maaslin_species_9/all_results.tsv", header=T)
+result10<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Species/Maaslin2/IBD_maaslin_species_10/all_results.tsv", header=T)
+result11<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Species/Maaslin2/IBD_maaslin_species_11/all_results.tsv", header=T)
+result12<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Species/Maaslin2/IBD_maaslin_species_12/all_results.tsv", header=T)
+
+result1<-subset(result1, metadata=="Diagnosis")
+result2<-subset(result2, metadata=="Diagnosis")
+result3<-subset(result3, metadata=="Diagnosis")
+result4<-subset(result4, metadata=="Diagnosis")
+result5<-subset(result5, metadata=="Diagnosis")
+result6<-subset(result6, metadata=="Diagnosis")
+result7<-subset(result7, metadata=="Diagnosis")
+result8<-subset(result8, metadata=="Diagnosis")
+result9<-subset(result9, metadata=="Diagnosis")
+result10<-subset(result10, metadata=="Diagnosis")
+result11<-subset(result11, metadata=="Diagnosis")
+result12<-subset(result12, metadata=="Diagnosis")
+
+sig1<-subset(result1, qval<="0.25")
+sig2<-subset(result2, qval<="0.25")
+sig3<-subset(result3, qval<="0.25")
+sig4<-subset(result4, qval<="0.25")
+sig5<-subset(result5, qval<="0.25")
+sig6<-subset(result6, qval<="0.25")
+sig7<-subset(result7, qval<="0.25")
+sig8<-subset(result8, qval<="0.25")
+sig9<-subset(result9, qval<="0.25")
+sig10<-subset(result10, qval<="0.25")
+sig11<-subset(result11, qval<="0.25")
+sig12<-subset(result12, qval<="0.25")
+
+
+sign_species<-rbind(sig1, sig2,sig3,sig4,sig5,sig6,sig7,sig8,sig9,sig10,sig11,sig12)
+sign_species<-unique(sign_species$feature)
+
+res1 <- result1[result1$feature %in% sign_species, ]
+res2 <- result2[result2$feature %in% sign_species, ]
+res3 <- result3[result3$feature %in% sign_species, ]
+res4 <- result4[result4$feature %in% sign_species, ]
+res5 <- result5[result5$feature %in% sign_species, ]
+res6 <- result6[result6$feature %in% sign_species, ]
+res7 <- result7[result7$feature %in% sign_species, ]
+res8 <- result8[result8$feature %in% sign_species, ]
+res9 <- result9[result9$feature %in% sign_species, ]
+res10 <- result10[result10$feature %in% sign_species, ]
+res11 <- result11[result11$feature %in% sign_species, ]
+res12 <- result12[result12$feature %in% sign_species, ]
+
+res1 <- res1[,c(1,3,4,8,9)]
+res2 <- res2[,c(1,3,4,8,9)]
+res3 <- res3[,c(1,3,4,8,9)]
+res4 <- res4[,c(1,3,4,8,9)]
+res5 <- res5[,c(1,3,4,8,9)]
+res6 <- res6[,c(1,3,4,8,9)]
+res7 <- res7[,c(1,3,4,8,9)]
+res8 <- res8[,c(1,3,4,8,9)]
+res9 <- res9[,c(1,3,4,8,9)]
+res10 <- res10[,c(1,3,4,8,9)]
+res11 <- res11[,c(1,3,4,8,9)]
+res12 <- res12[,c(1,3,4,8,9)]
+
+res<-list(res1,res2,res3,res4,res5,res6,res7,res8,res9,res10,res11,res12)
+res_aligned<-list()
+
+for (i in 1:12){
+  df<-res[[i]]
+  aligned <- data.frame(feature = sign_species,value = 0,coef = 0,pval = 1,qval = 1)
+  for (species in aligned$feature) {
+  match_row <- df[df$feature == species, ]
+  if (nrow(match_row) > 0) {
+    aligned[aligned$feature == species, 2:5] <- match_row[1, 2:5]
+  }
+  res_aligned[[i]]<-aligned
+}
+}
+
+#saliva
+CD_res_sa<-res_aligned[[1]]
+CD_PSC_res_sa<-res_aligned[[2]]
+UC_res_sa<-res_aligned[[3]]
+UC_PSC_res_sa<-res_aligned[[4]]
+UC_UC_PSC_res_sa<-res_aligned[[5]]
+
+CD_res_sa$Type<-c("CD")
+CD_PSC_res_sa$Type<-c("CD_PSC")
+UC_res_sa$Type<-c("UC")
+UC_PSC_res_sa$Type<-c("UC_PSC")
+UC_UC_PSC_res_sa$Type<-c("UC_UC_PSC")
+
+sa_res<-rbind(CD_res_sa,CD_PSC_res_sa,UC_res_sa,UC_PSC_res_sa,UC_UC_PSC_res_sa)
+  
+CD_res_to<-res_aligned[[6]]
+CD_PSC_res_to<-res_aligned[[7]]
+UC_res_to<-res_aligned[[8]]
+UC_PSC_res_to<-res_aligned[[9]]
+UC_UC_PSC_res_to<-res_aligned[[10]]
+
+CD_res_to$Type<-c("CD")
+CD_PSC_res_to$Type<-c("CD_PSC")
+UC_res_to$Type<-c("UC")
+UC_PSC_res_to$Type<-c("UC_PSC")
+UC_UC_PSC_res_to$Type<-c("UC_UC_PSC")
+
+to_res<-rbind(CD_res_to,CD_PSC_res_to,UC_res_to,UC_PSC_res_to,UC_UC_PSC_res_to)
+
+CD_res_st<-res_aligned[[11]]
+UC_res_st<-res_aligned[[12]]
+
+CD_res_st$Type<-c("CD")
+UC_res_st$Type<-c("UC")
+
+st_res<-rbind(CD_res_st,UC_res_st)
+
+sa_res$Log<-(-log(sa_res$qval))
+to_res$Log<-(-log(to_res$qval))
+st_res$Log<-(-log(st_res$qval))
+
+sa_res$label <- ifelse(sa_res$coef > 0, "P", ifelse(sa_res$coef < 0, "N", "Z"))
+to_res$label <- ifelse(to_res$coef > 0, "P", ifelse(to_res$coef < 0, "N", "Z"))
+st_res$label <- ifelse(st_res$coef > 0, "P", ifelse(st_res$coef < 0, "N", "Z"))
+
+sa_res$feature <- sub("^s__", "", sa_res$feature)
+to_res$feature <- sub("^s__", "", to_res$feature)
+st_res$feature <- sub("^s__", "", st_res$feature)
+
+color_palette<-c("#1B9E77","#D95F02","#F9F9F9")
+
+sa_res<-subset(sa_res,Type!="UC_UC_PSC")
+to_res<-subset(to_res,Type!="UC_UC_PSC")
+#########ggplot2
+p07 <- ggplot(data = sa_res, aes(x=Type, y=feature))
+p07 <- p07 + geom_point(aes(color = label,size = Log), alpha = 0.9)
+p07 <- p07 + geom_text(data = subset(sa_res, qval <= 0.25), aes(label = "*"), color = "white", size = 6,nudge_x = 0, nudge_y = -0.2)
+p07 <- p07 + scale_size(range = c(0.5,8))
+p07 <- p07 + scale_color_manual(values = color_palette)
+p07 <- p07 + theme_light()
+p07 <- p07 + theme(axis.text.x=element_text(angle = 70, hjust = 1,colour="black",family="Arial",size=8,face="plain"), #设置x轴刻度标签的字体显示倾斜角度为15度，并向下调整1(hjust = 1)，字体簇为Arial大
+                   axis.text.y=element_text(colour="black",family="Arial",size=8,face="italic"), #设置y轴刻度标签的字体簇，字体大小，字体样式为plain
+                   axis.title.y=element_text(family="Arial",size = 12,face="plain"), #设置y轴标题的字体属性
+                   axis.title.x=element_text(family="Arial",size = 12,face="plain"),
+                   panel.border = element_rect(colour = "black", fill=NA, size=0.5),axis.line = element_line(colour = "black",size=0.3), #去除默认填充的灰色，并将x=0轴和y=0轴加粗显示(size=1)
+                   legend.text=element_text(face="plain", family="Arial", colour="black",  #设置图例的子标题的字体属性
+                                            size=6),
+                   legend.title=element_text(face="plain", family="Arial", colour="black", #设置图例的总标题的字体属性
+                                             size=6),   #不显示网格线
+                   panel.grid.minor = element_blank(),
+                   panel.grid.major = element_line(color = "gray90", size = 0.01),
+                   panel.background = element_blank(),
+                   plot.title = element_text(size = 10, hjust = 0.5))
+p07 <- p07 + ylab(NULL)
+p07 <- p07 + xlab(NULL)
+p07 <- p07 + theme(legend.position = "none") 
+p07 <- p07 + ggtitle("Saliva")
+
+p08 <- ggplot(data = to_res, aes(x=Type, y=feature))
+p08 <- p08 + geom_point(aes(color = label,size = Log), alpha = 0.9)
+p08 <- p08 + geom_text(data = subset(to_res, qval <= 0.25), aes(label = "*"), color = "white", size = 6,nudge_x = 0, nudge_y = -0.2)
+p08 <- p08 + scale_size(range = c(0.5, 8))
+p08 <- p08 + scale_color_manual(values = color_palette)
+p08 <- p08 + theme_light()
+p08 <- p08 + theme(axis.text.x=element_text(angle = 70, hjust = 1,colour="black",family="Arial",size=8,face="plain"), #设置x轴刻度标签的字体显示倾斜角度为15度，并向下调整1(hjust = 1)，字体簇为Arial大
+                   axis.text.y=element_blank(), #设置y轴刻度标签的字体簇，字体大小，字体样式为plain
+                   axis.title.y=element_text(family="Arial",size = 12,face="plain"), #设置y轴标题的字体属性
+                   axis.title.x=element_text(family="Arial",size = 12,face="plain"),
+                   panel.border = element_rect(colour = "black", fill=NA, size=0.5),axis.line = element_line(colour = "black",size=0.3), #去除默认填充的灰色，并将x=0轴和y=0轴加粗显示(size=1)
+                   legend.text=element_text(face="plain", family="Arial", colour="black",  #设置图例的子标题的字体属性
+                                            size=6),
+                   legend.title=element_text(face="plain", family="Arial", colour="black", #设置图例的总标题的字体属性
+                                             size=6),   #不显示网格线
+                   panel.grid.minor = element_blank(),
+                   panel.grid.major = element_line(color = "gray90", size = 0.01),
+                   panel.background = element_blank(),
+                   plot.title = element_text(size = 10, hjust = 0.5))
+p08 <- p08 + ylab(NULL)
+p08 <- p08 + xlab(NULL)
+#p1 <- p1 + coord_flip()
+p08 <- p08 + theme(legend.position = "none") 
+p08 <- p08 + ggtitle("Tongue")
+
+p09 <- ggplot(data = st_res, aes(x=Type, y=feature))
+p09 <- p09 + geom_point(aes(color = label,size = Log), alpha = 0.9)
+p09 <- p09 + geom_text(data = subset(st_res, qval <= 0.25), aes(label = "*"), color = "white", size = 6,nudge_x = 0, nudge_y = -0.2)
+p09 <- p09 + scale_size(range = c(0.5, 8))
+p09 <- p09 + scale_color_manual(values = color_palette)
+p09 <- p09 + theme_light()
+p09 <- p09 + theme(axis.text.x=element_text(angle = 70, hjust = 1,colour="black",family="Arial",size=20,face="plain"), #设置x轴刻度标签的字体显示倾斜角度为15度，并向下调整1(hjust = 1)，字体簇为Arial大
+                   axis.text.y=element_blank(), #设置y轴刻度标签的字体簇，字体大小，字体样式为plain
+                   axis.title.y=element_text(family="Arial",size = 12,face="plain"), #设置y轴标题的字体属性
+                   axis.title.x=element_text(family="Arial",size = 12,face="plain"),
+                   panel.border = element_rect(colour = "black", fill=NA, size=0.5),axis.line = element_line(colour = "black",size=0.3), #去除默认填充的灰色，并将x=0轴和y=0轴加粗显示(size=1)
+                   legend.text=element_text(face="plain", family="Arial", colour="black",  #设置图例的子标题的字体属性
+                                            size=6),
+                   legend.title=element_text(face="plain", family="Arial", colour="black", #设置图例的总标题的字体属性
+                                             size=6),   #不显示网格线
+                   panel.grid.minor = element_blank(),
+                   panel.grid.major = element_line(color = "gray90", size = 0.01),
+                   panel.background = element_blank(),
+                   plot.title = element_text(size = 10, hjust = 0.5))
+p09 <- p09 + ylab(NULL)
+p09 <- p09 + xlab(NULL)
+#p1 <- p1 + coord_flip()
+p09 <- p09 + theme(legend.key.size = unit(0.3, 'cm'))
+p09 <- p09 + ggtitle("Stool")
+########################## self-dis between sample types #######################
+dat1 <- read_excel(path = Res1,sheet = "Species_saliva")
+dat2 <- read_excel(path = Res1,sheet = "Species_tongue")
+dat3 <- read_excel(path = Res1,sheet = "Species_fecal")
+dat4 <- read_excel(path = Res2,sheet = "ORCA_meta_final")
+dat5 <- read_excel(path = Res1,sheet = "Taxonomy")
+
+####generate genus table ############
+dat1<-as.data.frame(t(dat1))
+dat2<-as.data.frame(t(dat2))
+dat3<-as.data.frame(t(dat3))
+
+dat1$Species<-row.names(dat1)
+dat2$Species<-row.names(dat2)
+dat3$Species<-row.names(dat3)
+
+dat1 <- dat1[, c("Species", setdiff(names(dat1), "Species"))]
+dat2 <- dat2[, c("Species", setdiff(names(dat2), "Species"))]
+dat3 <- dat3[, c("Species", setdiff(names(dat3), "Species"))]
+
+colnames(dat1)<-dat1[1,]
+colnames(dat2)<-dat2[1,]
+colnames(dat3)<-dat3[1,]
+
+dat1<-dat1[-1,]
+dat2<-dat2[-1,]
+dat3<-dat3[-1,]
+
+names(dat1)[[1]]<-c("Species")
+names(dat2)[[1]]<-c("Species")
+names(dat3)[[1]]<-c("Species")
+
+tax1<-dat5[,c(5,6)]
+tax2<-dat5[,c(5,6)]
+tax3<-dat5[,c(5,6)]
+
+tax1 <- tax1[tax1$Species %in% dat1$Species, ]
+tax2 <- tax2[tax2$Species %in% dat2$Species, ]   
+tax3 <- tax3[tax3$Species %in% dat3$Species, ]   
+           
+dat1 <- merge(tax1, dat1, by = "Species", all.x = TRUE)
+dat2 <- merge(tax2, dat2, by = "Species", all.x = TRUE)
+dat3 <- merge(tax3, dat3, by = "Species", all.x = TRUE)
+
+dat1<-dat1[,-1]
+dat2<-dat2[,-1]
+dat3<-dat3[,-1]
+
+dat1[, -1] <- lapply(dat1[, -1], as.numeric)
+dat2[, -1] <- lapply(dat2[, -1], as.numeric)
+dat3[, -1] <- lapply(dat3[, -1], as.numeric)
+
+dat1 <- aggregate(. ~ Genus, data = dat1, sum)
+dat2 <- aggregate(. ~ Genus, data = dat2, sum)
+dat3 <- aggregate(. ~ Genus, data = dat3, sum)
+
+dat1<-as.data.frame(t(dat1))
+dat2<-as.data.frame(t(dat2))
+dat3<-as.data.frame(t(dat3))
+
+dat1$ID<-row.names(dat1)
+dat2$ID<-row.names(dat2)
+dat3$ID<-row.names(dat3)
+
+dat1 <- dat1[, c("ID", setdiff(names(dat1), "ID"))]
+dat2 <- dat2[, c("ID", setdiff(names(dat2), "ID"))]
+dat3 <- dat3[, c("ID", setdiff(names(dat3), "ID"))]
+
+colnames(dat1)<-dat1[1,]
+colnames(dat2)<-dat2[1,]
+colnames(dat3)<-dat3[1,]
+
+dat1<-dat1[-1,]
+dat2<-dat2[-1,]
+dat3<-dat3[-1,]
+
+names(dat1)[[1]]<-c("ID")
+names(dat2)[[1]]<-c("ID")
+names(dat3)[[1]]<-c("ID")
+
+dat1 <- dat1 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat2 <- dat2 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat3 <- dat3 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+
+dat4<-dat4[,c(1,3,4,6,9,111)]
+names(dat4)[[1]]<-c("IDs")
+
+meta1<- dat4 %>% filter(IDs %in% dat1$IDs)
+meta2<- dat4 %>% filter(IDs %in% dat2$IDs)
+meta3<- dat4 %>% filter(IDs %in% dat3$IDs)
+
+dat1 <- merge(meta1, dat1, by = "IDs", all.x = TRUE)
+dat2 <- merge(meta2, dat2, by = "IDs", all.x = TRUE)
+dat3 <- merge(meta3, dat3, by = "IDs", all.x = TRUE)
+
+df1 <- dat1[!is.na(dat1[,4]), ]
+df2 <- dat2[!is.na(dat2[,4]), ]
+df3 <- dat3[!is.na(dat3[,4]), ]
+
+df1 <- df1 %>% distinct(IDs, .keep_all = TRUE)
+df2 <- df2 %>% distinct(IDs, .keep_all = TRUE)
+df3 <- df3 %>% distinct(IDs, .keep_all = TRUE)
+
+df1<-df1[,-c(7)]
+df2<-df2[,-c(7)]
+df3<-df3[,-c(7)]
+
+df1[, -c(1:6)] <- lapply(df1[, -c(1:6)], function(x) as.numeric(as.character(x)))
+df2[, -c(1:6)] <- lapply(df2[, -c(1:6)], function(x) as.numeric(as.character(x)))
+df3[, -c(1:6)] <- lapply(df3[, -c(1:6)], function(x) as.numeric(as.character(x)))
+
+total_abundance1 <- colSums(df1[, -c(1:6)])
+total_abundance2 <- colSums(df2[, -c(1:6)])
+total_abundance3 <- colSums(df3[, -c(1:6)])
+
+top_10_genus1 <- names(sort(total_abundance1, decreasing = TRUE))[1:10]
+top_10_genus2 <- names(sort(total_abundance2, decreasing = TRUE))[1:10]
+top_10_genus3 <- names(sort(total_abundance3, decreasing = TRUE))[1:10]
+
+
+top_10_data1 <- df1[, c("Diagnosis", top_10_genus1)]
+top_10_data2 <- df2[, c("Diagnosis", top_10_genus2)]
+top_10_data3 <- df3[, c("Diagnosis", top_10_genus3)]
+
+
+top_10_data1s <- aggregate(. ~ Diagnosis, data = top_10_data1, mean)
+top_10_data2s <- aggregate(. ~ Diagnosis, data = top_10_data2, mean)
+top_10_data3s <- aggregate(. ~ Diagnosis, data = top_10_data3, mean)
+
+top_10_data1s<-melt(top_10_data1s)
+top_10_data2s<-melt(top_10_data2s)
+top_10_data3s<-melt(top_10_data3s)
+
+top_10_data1s$variable <- sub("^g__", "", top_10_data1s$variable)
+top_10_data2s$variable <- sub("^g__", "", top_10_data2s$variable)
+top_10_data3s$variable <- sub("^g__", "", top_10_data3s$variable)
+
+top_10_data1s$Diagnosis <- factor(top_10_data1s$Diagnosis, levels=c("CTRL","CD","CD_PSC","UC","UC_PSC"))
+top_10_data2s$Diagnosis <- factor(top_10_data2s$Diagnosis, levels=c("CTRL","CD","CD_PSC","UC","UC_PSC"))
+top_10_data3s$Diagnosis <- factor(top_10_data3s$Diagnosis, levels=c("CTRL","CD","CD_PSC","UC","UC_PSC"))
+
+
+
+##oral fecal
+p10 <- ggplot(data=top_10_data1s, aes(x = Diagnosis,y=value,fill=variable, stratum=variable, alluvium=variable))
+p10 <- p10 + geom_stratum(width=0.5, color='white')
+p10 <- p10 + geom_alluvium(alpha=0.5, width = 0.5,curve_type="linear")
+p10 <- p10 + theme(plot.background=element_blank(),panel.background=element_blank())
+p10 <- p10 + theme_bw()
+p10 <- p10 + theme(axis.text.x=element_text(colour="black",family="Arial",size=10),
+                 axis.text.y=element_text(colour="black",family="Arial",size=10,face="plain"), 
+                 axis.title.x=element_text(family="Arial",size = 12,face="plain"), 
+                 axis.title.y=element_text(family="Arial",size = 12,face="plain"), 
+                 panel.border = element_blank(),axis.line = element_line(colour = "black",size=0.3), 
+                 legend.text=element_text(face="italic", family="Arial", colour="black",size=5),
+                 legend.title=element_blank(),
+                 panel.grid.major = element_blank(),
+                 panel.grid.minor = element_blank(),
+                 panel.background = element_rect(colour = "black", size = 0.4),
+                 legend.key.size = unit(0.2, 'cm'),
+                 legend.background = element_blank()
+                 )
+
+p10 <- p10 + scale_fill_brewer(palette="Paired")
+p10 <- p10 + ylab("Mean rel abundance")
+p10 <- p10 + xlab(NULL)
+p10 <- p10 + theme(legend.position="bottom") 
+
+##oral fecal
+p11 <- ggplot(data=top_10_data2s, aes(x = Diagnosis,y=value,fill=variable, stratum=variable, alluvium=variable))
+p11 <- p11 + geom_stratum(width=0.5, color='white')
+p11 <- p11 + geom_alluvium(alpha=0.5, width = 0.5,curve_type="linear")
+p11 <- p11 + theme(plot.background=element_blank(),panel.background=element_blank())
+p11 <- p11 + theme_bw()
+p11 <- p11 + theme(axis.text.x=element_text(colour="black",family="Arial",size=10),
+                 axis.text.y=element_text(colour="black",family="Arial",size=10,face="plain"), 
+                 axis.title.x=element_text(family="Arial",size = 12,face="plain"), 
+                 axis.title.y=element_text(family="Arial",size = 12,face="plain"), 
+                 panel.border = element_blank(),axis.line = element_line(colour = "black",size=0.3), 
+                 legend.text=element_text(face="italic", family="Arial", colour="black",size=5),
+                 legend.title=element_blank(),
+                 panel.grid.major = element_blank(),
+                 panel.grid.minor = element_blank(),
+                 panel.background = element_rect(colour = "black", size = 0.4),
+                 legend.key.size = unit(0.2, 'cm'),
+                 legend.background = element_blank())
+
+p11 <- p11 + scale_fill_brewer(palette="Paired")
+p11 <- p11 + ylab("Mean rel abundance")
+p11 <- p11 + xlab(NULL)
+p11 <- p11 + theme(legend.position="bottom") 
+
+##oral fecal
+p12 <- ggplot(data=top_10_data3s, aes(x = Diagnosis,y=value,fill=variable, stratum=variable, alluvium=variable))
+p12 <- p12 + geom_stratum(width=0.5, color='white')
+p12 <- p12 + geom_alluvium(alpha=0.5, width = 0.5,curve_type="linear")
+p12 <- p12 + theme(plot.background=element_blank(),panel.background=element_blank())
+p12 <- p12 + theme_bw()
+p12 <- p12 + theme(axis.text.x=element_text(colour="black",family="Arial",size=10),
+                 axis.text.y=element_text(colour="black",family="Arial",size=10,face="plain"), 
+                 axis.title.x=element_text(family="Arial",size = 12,face="plain"), 
+                 axis.title.y=element_text(family="Arial",size = 12,face="plain"), 
+                 panel.border = element_blank(),axis.line = element_line(colour = "black",size=0.3), 
+                 legend.text=element_text(face="italic", family="Arial", colour="black",size=5),
+                 legend.title=element_blank(),
+                 panel.grid.major = element_blank(),
+                 panel.grid.minor = element_blank(),
+                 panel.background = element_rect(colour = "black", size = 0.4),
+                 legend.key.size = unit(0.2, 'cm'),
+                 legend.background = element_blank())
+
+p12 <- p12 + scale_fill_brewer(palette="Paired")
+p12 <- p12 + ylab("Mean rel abundance")
+p12 <- p12 + xlab(NULL)
+p12 <- p12 + theme(legend.position="bottom") 
+
+plt1<-plot_grid(p01,p02,p03, p04,p05,p06, labels=c('a','b','c','d','e','f'),label_size = 14,ncol=3)
+
+plt2 <- plot_grid(p07, p08, p09, ncol=3,labels=c("j"," "," "),label_size = 14,rel_widths = c(0.9,0.39,0.6))
+
+plt3<-plot_grid(p10,p11,p12, labels=c('g','h','i'),label_size = 14,label_fontface = "bold",ncol=3)
+
+plt4<-plot_grid(plt1,plt3, labels=c(' ',' '),label_size = 14,ncol=1,rel_heights=c(1,0.5))
+
+plt5<-plot_grid(plt4, plt2,labels=c('',''),label_size = 14,ncol=2,rel_widths=c(1.4,1))
+
+
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome")
+save_plot("IBD_Fig.3_v2.pdf", plt5, base_width =20,base_height =12)
+
+
+```
+
+
+
+################ part 4 ########## Fig. 4 #############  Translocation #####################
+
+```{r}
+rm(list=ls())
+library(vegan)
+library(ape)
+library(ggplot2)
+library(ggpubr)
+library(tidyverse)
+library(readxl)
+library(cowplot)
+library(reshape2)
+library(extrafont)
+
+library(dplyr)
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Translocation")
+Res1 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_microbiome_all.xlsx"
+Res2 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/Orca_Metadata_Full.xlsx"
+
+dat1 <- read_excel(path = Res1,sheet = "Species_saliva")
+dat2 <- read_excel(path = Res1,sheet = "Species_tongue")
+dat3 <- read_excel(path = Res1,sheet = "Species_fecal")
+dat4 <- read_excel(path = Res2,sheet = "ORCA_meta_final")
+dat5 <- read_excel(path = Res1,sheet = "Taxonomy")
+
+dat1 <- dat1 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat2 <- dat2 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat3 <- dat3 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+
+dat4<-dat4[,c(1,3,4,6,9,111)]
+names(dat4)[[1]]<-c("IDs")
+
+meta1<- dat4 %>% filter(IDs %in% dat1$IDs)
+meta2<- dat4 %>% filter(IDs %in% dat2$IDs)
+meta3<- dat4 %>% filter(IDs %in% dat3$IDs)
+
+dat1 <- merge(meta1, dat1, by = "IDs", all.x = TRUE)
+dat2 <- merge(meta2, dat2, by = "IDs", all.x = TRUE)
+dat3 <- merge(meta3, dat3, by = "IDs", all.x = TRUE)
+
+df1 <- dat1[!is.na(dat1[,4]), ]
+df2 <- dat2[!is.na(dat2[,4]), ]
+df3 <- dat3[!is.na(dat3[,4]), ]
+
+df1 <- df1 %>% distinct(IDs, .keep_all = TRUE)
+df2 <- df2 %>% distinct(IDs, .keep_all = TRUE)
+df3 <- df3 %>% distinct(IDs, .keep_all = TRUE)
+
+ID1<-unique(df1$IDs)
+ID2<-unique(df2$IDs)
+ID3<-unique(df3$IDs)
+
+overlap_ID <- intersect(ID1, ID2)
+overlap_ID <- intersect(overlap_ID, ID3)
+
+saliva<-df1[df1$IDs %in% overlap_ID,]
+tongue<-df2[df2$IDs %in% overlap_ID,]
+fecal<-df3[df3$IDs %in% overlap_ID,]
+
+saliva <- saliva %>% distinct(IDs, .keep_all = TRUE)
+tongue <- tongue %>% distinct(IDs, .keep_all = TRUE)
+fecal <- fecal %>% distinct(IDs, .keep_all = TRUE)
+
+# Get all unique species IDs from all three body sites
+all_species <- unique(c(colnames(saliva)[8:ncol(saliva)], colnames(tongue)[8:ncol(tongue)], colnames(fecal)[8:ncol(fecal)]))
+# Function to align species IDs and fill missing species with 0 abundance
+align_species <- function(df, all_species) {
+  species_data <- df[, 8:ncol(df)]
+  aligned_species_data <- data.frame(matrix(0, nrow = nrow(df), ncol = length(all_species)))
+  colnames(aligned_species_data) <- all_species
+  aligned_species_data[, colnames(species_data)] <- species_data
+  return(aligned_species_data)
+}
+
+# Align species for saliva, tongue, and fecal samples
+saliva_aligned <- align_species(saliva, all_species)
+tongue_aligned <- align_species(tongue, all_species)
+fecal_aligned <- align_species(fecal, all_species)
+
+saliva_aligned<-cbind(saliva[,c(1,4,7)],saliva_aligned)
+tongue_aligned<-cbind(tongue[,c(1,4,7)],tongue_aligned)
+fecal_aligned<-cbind(fecal[,c(1,4,7)],fecal_aligned)
+
+saliva_aligned <- cbind(saliva_aligned[, 1:3], Type = "Saliva", saliva_aligned[, 4:ncol(saliva_aligned)])
+tongue_aligned <- cbind(tongue_aligned[, 1:3], Type = "Tongue", tongue_aligned[, 4:ncol(tongue_aligned)])
+fecal_aligned <- cbind(fecal_aligned[, 1:3], Type = "Fecal", fecal_aligned[, 4:ncol(fecal_aligned)])
+
+All_data<-rbind(saliva_aligned,tongue_aligned,fecal_aligned)
+
+Taxa<-split(All_data, All_data$IDs)
+
+res <- data.frame(matrix(ncol = 3, nrow = 0))
+names(res)<-c("V1","Type","ID")
+
+for (i in 1:length(Taxa)){
+  df<-Taxa[[i]]
+  df<-df[order(df$Type), ]
+  df<-df[,-c(1:4)]
+  df <-df[, colSums(df) != 0]
+  dd1<-df[1,]#Fecal
+  dd2<-df[2,]#Saliva
+  dd3<-df[3,]#Tongue
+  dd1 <-dd1[, colSums(dd1) != 0]
+  dd2 <-dd2[, colSums(dd2) != 0]
+  dd3 <-dd3[, colSums(dd3) != 0]
+  name1<-colnames(dd1)
+  name2<-colnames(dd2)
+  name3<-colnames(dd3)
+  shared1=length(intersect(name1, name2))
+  shared2=length(intersect(name1, name3))
+  shared3=length(intersect(name2, name3))
+  total_species1 <- length(union(name1, name2))
+  total_species2 <- length(union(name1, name3))
+  total_species3 <- length(union(name2, name3))
+  shared_rate1 <- shared1 / total_species1
+  shared_rate2 <- shared2 / total_species2
+  shared_rate3 <- shared3 / total_species3
+  Share<-as.data.frame(rbind(shared_rate1, shared_rate2,shared_rate3))
+  Share$Type<-c("Fecal_Saliva","Fecal_Tongue","Saliva_Tongue")
+  name<-names(Taxa)
+  ID<-name[[i]]
+  Share$ID<-ID
+  res<-rbind(res,Share)
+}
+
+meta<-All_data[,c(1:2)]
+
+meta <- meta[order(meta$IDs), ]
+res <- res[order(res$ID), ]
+
+final<-cbind(res,meta)
+final$Diagnosis <- ifelse(final$Diagnosis == "CD_PSC", "PSC", final$Diagnosis)
+final$Diagnosis <- ifelse(final$Diagnosis == "UC_PSC", "PSC", final$Diagnosis)
+
+final1<-subset(final,Type=="Saliva_Tongue")
+final2<-subset(final,Type=="Fecal_Saliva")
+final3<-subset(final,Type=="Fecal_Tongue")
+
+final1$Diagnosis <- factor(final1$Diagnosis, levels=c("CTRL","CD","UC","PSC"))
+final2$Diagnosis <- factor(final2$Diagnosis, levels=c("CTRL","CD","UC","PSC"))
+final3$Diagnosis <- factor(final3$Diagnosis, levels=c("CTRL","CD","UC","PSC"))
+
+my_comparisons <- list( c("CTRL", "CD"), c("CTRL", "UC"), c("CTRL", "PSC"))
+
+##oral fecal
+p01 <- ggplot(data = final1, aes(x = Diagnosis, y = V1, fill = Diagnosis))
+p01 <- p01 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p01 <- p01 + geom_boxplot(aes(fill = Diagnosis), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p01 <- p01 + geom_jitter(aes(x = as.numeric(Diagnosis) + 0.15), width = .03, height = 0, alpha = 0.2) 
+p01 <- p01 + theme_bw() 
+p01 <- p01 + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5),
+    plot.title = element_text(size = 10, hjust = 0.5)) 
+p01 <- p01 + scale_fill_brewer(palette = "Paired") 
+p01 <- p01 + ylab("Species share rate") 
+p01 <- p01 + xlab("Diagnosis") 
+p01 <- p01 + theme(legend.position = "none") 
+p01 <- p01 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test")
+p01 <- p01 + ggtitle("Saliva_Tongue")
+
+p02 <- ggplot(data = final2, aes(x = Diagnosis, y = V1, fill = Diagnosis))
+p02 <- p02 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p02 <- p02 + geom_boxplot(aes(fill = Diagnosis), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p02 <- p02 + geom_jitter(aes(x = as.numeric(Diagnosis) + 0.15), width = .03, height = 0, alpha = 0.2) 
+p02 <- p02 + theme_bw() 
+p02 <- p02 + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5),
+    plot.title = element_text(size = 10, hjust = 0.5)) 
+p02 <- p02 + scale_fill_brewer(palette = "Paired") 
+p02 <- p02 + ylab("Species share rate") 
+p02 <- p02 + xlab("Diagnosis") 
+p02 <- p02 + theme(legend.position = "none") 
+p02 <- p02 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test")
+p02 <- p02 + ggtitle("Saliva_Stool")
+
+p03 <- ggplot(data = final3, aes(x = Diagnosis, y = V1, fill = Diagnosis))
+p03 <- p03 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p03 <- p03 + geom_boxplot(aes(fill = Diagnosis), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p03 <- p03 + geom_jitter(aes(x = as.numeric(Diagnosis) + 0.15), width = .03, height = 0, alpha = 0.2) 
+p03 <- p03 + theme_bw() 
+p03 <- p03 + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5),
+    plot.title = element_text(size = 10, hjust = 0.5)) 
+p03 <- p03 + scale_fill_brewer(palette = "Paired") 
+p03 <- p03 + ylab("Species share rate") 
+p03 <- p03 + xlab("Diagnosis") 
+p03 <- p03 + theme(legend.position = "none") 
+p03 <- p03 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test")
+p03 <- p03 + ggtitle("Tongue_Stool")
+
+
+
+##################### identify translocation species ####################
+con_saliva<-subset(saliva,Diagnosis=="CTRL")
+con_tongue<-subset(tongue,Diagnosis=="CTRL")
+con_stool<-subset(fecal,Diagnosis=="CTRL")
+
+ID_saliva <- c(colnames(con_saliva)[8:ncol(con_saliva)])
+ID_tongue <- c(colnames(con_tongue)[8:ncol(con_tongue)])               
+ID_stool <- c(colnames(con_stool)[8:ncol(con_stool)])                
+
+overlap_taxa <- intersect(ID_saliva, ID_tongue)
+overlap_taxa <- intersect(overlap_taxa, ID_stool)
+
+# Get all unique species IDs from all three body sites
+all_species <- unique(c(colnames(con_saliva)[8:ncol(con_saliva)], colnames(con_tongue)[8:ncol(con_tongue)], colnames(con_stool)[8:ncol(con_stool)]))
+# Function to align species IDs and fill missing species with 0 abundance
+align_species <- function(df, all_species) {
+  species_data <- df[, 8:ncol(df)]
+  aligned_species_data <- data.frame(matrix(0, nrow = nrow(df), ncol = length(all_species)))
+  colnames(aligned_species_data) <- all_species
+  aligned_species_data[, colnames(species_data)] <- species_data
+  return(aligned_species_data)
+}
+
+# Align species for saliva, tongue, and fecal samples
+saliva_aligned <- align_species(con_saliva, all_species)
+tongue_aligned <- align_species(con_tongue, all_species)
+stool_aligned <- align_species(con_stool, all_species)
+
+
+# Parameters
+theta_a <- 0.0001  ###10-3 in 100%
+theta_p <- 0.05
+
+# Function to calculate prevalence
+calc_prevalence <- function(df) {
+  prevalence <- colSums(df > 0) / nrow(df)
+  return(prevalence)
+}
+
+# Calculate relative abundance and prevalence for oral cavity samples (saliva and tongue)
+saliva_abundance <- colMeans(saliva_aligned)
+tongue_abundance <- colMeans(tongue_aligned)
+oral_abundance <- (saliva_abundance + tongue_abundance) / 2
+
+saliva_prevalence <- calc_prevalence(saliva_aligned)
+tongue_prevalence <- calc_prevalence(tongue_aligned)
+oral_prevalence <- (saliva_prevalence + tongue_prevalence) / 2
+
+# Calculate relative abundance and prevalence for fecal samples
+stool_abundance <- colMeans(stool_aligned)
+stool_prevalence <- calc_prevalence(stool_aligned)
+
+# Identify oral species in fecal samples based on the criteria
+oral_species <- names(oral_abundance)[
+  oral_abundance > theta_a &
+  stool_abundance > 0 &
+  stool_abundance <= theta_a &
+  oral_prevalence > theta_p &
+  stool_prevalence > 0 &
+  stool_prevalence <= theta_p
+]
+
+#oral_species <- oral_species[oral_species %in% overlap_taxa]
+
+############################## 
+stool <- align_species(df3, all_species)
+
+# Calculate the total fraction of oral bacteria in each fecal sample
+oral_fraction_in_fecal <- rowSums(stool[, oral_species])
+
+# Combine the result with the metadata for fecal samples
+result <- cbind(df3[, 1:7], OralFraction = oral_fraction_in_fecal)
+
+result$Diagnosis <- ifelse(result$Diagnosis == "CD_PSC", "PSC", result$Diagnosis)
+result$Diagnosis <- ifelse(result$Diagnosis == "UC_PSC", "PSC", result$Diagnosis)
+
+my_comparisons <- list(c("CTRL", "CD"),c("CTRL", "UC"),c("CTRL", "PSC"))
+result$Diagnosis <- factor(result$Diagnosis, levels=c("CTRL","CD","UC","PSC"))
+result$log<-log10(result$OralFraction+0.00000001)
+
+
+p04 <- ggplot(data = result, aes(x = Diagnosis, y = log, fill = Diagnosis))
+p04 <- p04 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p04 <- p04 + geom_boxplot(aes(fill = Diagnosis), width = .15, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p04 <- p04 + geom_jitter(aes(x = as.numeric(Diagnosis) + 0.15), width = .03, height = 0, alpha = 0.2) 
+p04 <- p04 + theme_bw() 
+p04 <- p04 + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5),
+    plot.title = element_text(size = 10, hjust = 0.5)) 
+p04 <- p04 + scale_fill_brewer(palette = "Paired") 
+p04 <- p04 + ylab("Oral species abundance (log10)") 
+p04 <- p04 + xlab("Diagnosis") 
+p04 <- p04 + theme(legend.position = "none") 
+p04 <- p04 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test")
+p04 <- p04 + ggtitle("Translocated species")
+##################################
+# Keep metadata and select species columns
+library(dplyr)
+gut <- df3[, c(1:7, which(colnames(df3) %in% oral_species))]
+#######load metabolome data ############
+
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool")
+
+dat1 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_metabolome_saliva_data.xlsx"
+dat2 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_metabolome_fecal_data.xlsx"
+dat3 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/Orca_Metadata_Full.xlsx"
+
+saliva<- read_excel(path = dat1,sheet = "Log_zscore")
+stool<- read_excel(path = dat2,sheet = "Log_zscore")
+
+meta1<-read_excel(path = dat1,sheet = "meta")
+meta2<-read_excel(path = dat2,sheet = "orca_meta")
+meta3<-read_excel(path = dat3,sheet = "ORCA_meta_final")
+
+meta1<-meta1[,c(1:2)]
+meta2<-meta2[,c(1:2)]
+meta3<-meta3[,c(1,3,4,6,9,111)]
+names(meta3)[[1]]<-c("SUBJECT_ID")
+
+meta1 <- merge(meta1, meta3, by = "SUBJECT_ID", all.x = TRUE)
+meta2 <- merge(meta2, meta3, by = "SUBJECT_ID", all.x = TRUE)
+
+chem1<- read_excel(path = dat1,sheet = "metabolites")
+chem2<- read_excel(path = dat2,sheet = "metabolites")
+
+chem<-unique(rbind(chem1,chem2))
+chem <- chem %>% distinct(Rename, .keep_all = TRUE)
+chem<-chem[,c(2,4,5,7)]
+names(chem)[[1]]<-c("metabolite")
+
+saliva <- saliva[order(saliva$PARENT_SAMPLE_NAME), ]
+stool <- stool[order(stool$PARENT_SAMPLE_NAME), ]
+
+meta1 <- meta1[order(meta1$PARENT_SAMPLE_NAME), ]
+meta2 <- meta2[order(meta2$PARENT_SAMPLE_NAME), ]
+
+
+saliva<-cbind(meta1,saliva[,-1])
+stool<-cbind(meta2,stool[,-1])
+
+colnames(saliva)[8:ncol(saliva)] <- paste0("M", colnames(saliva)[8:ncol(saliva)])
+colnames(stool)[8:ncol(stool)] <- paste0("M", colnames(stool)[8:ncol(stool)])
+
+saliva <- saliva[!is.na(saliva[,5]), ]
+stool <- stool[!is.na(stool[,5]), ]
+
+###
+metabolites<-stool
+metabolites <- metabolites %>% distinct(SUBJECT_ID, .keep_all = TRUE)
+
+####
+
+species<-gut
+
+#overlap ids
+overlap<-intersect(species$IDs,metabolites$SUBJECT_ID)
+
+metabolites<-metabolites[match(overlap,metabolites$SUBJECT_ID),]
+species<-species[match(overlap,species$IDs),]
+
+##order ids
+metabolites <- metabolites[order(metabolites$SUBJECT_ID), ]
+species <- species[order(species$IDs), ]
+
+#metabolites<-subset(metabolites,Diagnosis=="UC")
+#species<-subset(species,Diagnosis=="UC")
+
+
+# 1. Prepare species and metabolites data (excluding metadata columns)
+species_data <- species[, -c(1:7)]  # Remove metadata columns
+metabolite_data <- metabolites[, -c(1:7)]  # Remove metadata columns
+
+# Remove metabolite columns where more than half of the samples have the same value
+metabolite_data <- metabolite_data[, colSums(apply(metabolite_data, 2, function(x) x == x[1])) <= nrow(metabolite_data) / 2]
+
+# 2. Calculate Spearman correlation and p-values using for loop (metabolite_data first)
+results <- list()
+for (i in seq_len(ncol(metabolite_data))) {
+  metabolite_results <- list()
+  for (j in seq_len(ncol(species_data))) {
+    test <- cor.test(metabolite_data[, i], species_data[, j], method = "spearman")
+    metabolite_results[[j]] <- list(cor = test$estimate, p = test$p.value)
+  }
+  results[[i]] <- metabolite_results
+}
+
+# 3. Extract correlation coefficients and p-values
+cor_matrix <- matrix(NA, nrow = ncol(metabolite_data), ncol = ncol(species_data))
+p_matrix <- matrix(NA, nrow = ncol(metabolite_data), ncol = ncol(species_data))
+
+for (i in seq_along(results)) {
+  for (j in seq_along(results[[i]])) {
+    cor_matrix[i, j] <- results[[i]][[j]]$cor
+    p_matrix[i, j] <- results[[i]][[j]]$p
+  }
+}
+
+# 4. Adjust p-values for multiple testing
+p_adjusted <- matrix(p.adjust(p_matrix, method = "fdr"), nrow = nrow(p_matrix), ncol = ncol(p_matrix))
+
+# 5. Filter significant correlations
+significant <- which(p_matrix < 0.001, arr.ind = TRUE)
+
+# 6. Get results for significant correlations
+significant_results <- data.frame(
+  metabolite = colnames(metabolite_data)[significant[, 1]],
+  species = colnames(species_data)[significant[, 2]],
+  Correlation = cor_matrix[significant],
+  P_Value = p_matrix[significant],
+  P_Adjusted = p_adjusted[significant]
+)
+
+
+rownames(cor_matrix)<-colnames(metabolite_data)
+colnames(cor_matrix)<-colnames(species_data)
+
+rownames(p_matrix)<-colnames(metabolite_data)
+colnames(p_matrix)<-colnames(species_data)
+
+cor_matrix<-as.data.frame(cor_matrix)
+p_matrix<-as.data.frame(p_matrix)
+
+cor_matrix$metabolite <- rownames(cor_matrix)
+p_matrix$metabolite <- rownames(p_matrix)
+
+cor_matrix<-melt(cor_matrix)
+p_matrix<-melt(p_matrix)
+
+cor_res<-cbind(cor_matrix,p_matrix[,3])
+names(cor_res)<-c("metabolite","species","cor","pvalue")
+
+ID1<-unique(significant_results$metabolite)
+ID2<-unique(significant_results$species)
+
+cor_res <- cor_res[cor_res$metabolite %in% ID1, ]
+cor_res <- cor_res[cor_res$species %in% ID2, ]
+
+
+cor_res <- merge(cor_res, chem, by = "metabolite", all.x = TRUE)
+
+# Add significance labels based on p-value
+cor_res <- cor_res %>%
+  mutate(
+    significance = case_when(
+      pvalue < 0.001 ~ "***",
+      pvalue < 0.01 ~ "**",
+      pvalue < 0.05 ~ "*",
+      TRUE ~ ""
+    )
+  )
+
+# Step 1: Convert cor_res to a wide format
+cor_matrix <- dcast(cor_res, CHEMICAL_NAME ~ species, value.var = "cor")
+
+# Set row names and remove the first column (CHEMICAL_NAME as row names)
+rownames(cor_matrix) <- cor_matrix$CHEMICAL_NAME
+cor_matrix <- cor_matrix[, -1]
+
+# Step 2: Perform hierarchical clustering
+# Cluster rows (CHEMICAL_NAME)
+row_dendrogram <- hclust(dist(cor_matrix, method = "euclidean"), method = "ward.D2")
+row_order <- row_dendrogram$order
+
+# Cluster columns (species)
+col_dendrogram <- hclust(dist(t(cor_matrix), method = "euclidean"), method = "ward.D2")
+col_order <- col_dendrogram$order
+
+# Step 3: Reorder the data based on clustering
+cor_matrix <- cor_matrix[row_order, col_order]
+
+# Convert back to long format for ggplot
+cor_res_clustered <- melt(as.matrix(cor_matrix))
+names(cor_res_clustered) <- c("CHEMICAL_NAME", "species", "cor")
+
+# Merge the clustered data with significance labels
+cor_res_clustered <- merge(cor_res_clustered, cor_res[, c("CHEMICAL_NAME", "species", "significance")], 
+                           by = c("CHEMICAL_NAME", "species"), all.x = TRUE)
+
+cor_res_clustered$species <- gsub("^s__", "", cor_res_clustered$species)
+# Step 4: Plot the clustered heatmap with significance labels
+p05 <- ggplot(cor_res_clustered, aes(x = species, y = CHEMICAL_NAME, fill = cor)) +
+  geom_tile() +
+  geom_text(aes(label = significance), color = "black", size = 3) +
+  scale_fill_gradient2(low = "blue", high = "red", mid = "white", midpoint = 0) +
+  theme_minimal() +
+  labs(
+    fill = "Spearman"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 30, hjust = 1,size = 8,color = "black"),
+    axis.text.y = element_text(size = 8,color = "black"),
+    panel.grid = element_blank(),
+    axis.title.x = element_blank(),
+    axis.title.y = element_blank())+
+  theme(
+    legend.justification = c(0, 0.5),  # Keep the anchor point at the left-middle
+    legend.position = c(-0.7, 0.5),  # Move slightly from the left
+    legend.margin = margin(l = -25, unit = "pt")  # Adjust left margin slightly
+)
+
+
+plt1<-plot_grid(p01, p02,p03,p04,labels=c('a','b','c','d'),label_size = 10,ncol=2)
+plt2<-plot_grid(p05,labels=c('e'),label_size = 10,ncol=1)
+plt3<-plot_grid(plt1, plt2,labels=c('',''),label_size = 10,ncol=2,rel_widths=c(1,0.7))
+
+save_plot("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Translocation/IBD_Fig.4_v2.pdf", plt3, base_width =14,base_height =9)
+
+```
+
+
+
+############### Part 5， fig 5 Smoking and UC ################################
+```{r}
+rm(list=ls())
+library(vegan)
+library(ape)
+library(ggplot2)
+library(ggpubr)
+library(tidyverse)
+library(readxl)
+library(cowplot)
+library(reshape2)
+library(extrafont)
+library(ggdist)
+
+library(dplyr)
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Translocation")
+Res1 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_microbiome_all.xlsx"
+Res2 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/Orca_Metadata_Full.xlsx"
+
+dat1 <- read_excel(path = Res1,sheet = "Species_saliva")
+dat2 <- read_excel(path = Res1,sheet = "Species_tongue")
+dat3 <- read_excel(path = Res1,sheet = "Species_fecal")
+dat4 <- read_excel(path = Res2,sheet = "ORCA_meta_final")
+dat5 <- read_excel(path = Res1,sheet = "Taxonomy")
+
+dat1 <- dat1 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat2 <- dat2 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat3 <- dat3 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+
+dat4<-dat4[,c(1,3,4,6,9,111)]
+names(dat4)[[1]]<-c("IDs")
+
+meta1<- dat4 %>% filter(IDs %in% dat1$IDs)
+meta2<- dat4 %>% filter(IDs %in% dat2$IDs)
+meta3<- dat4 %>% filter(IDs %in% dat3$IDs)
+
+dat1 <- merge(meta1, dat1, by = "IDs", all.x = TRUE)
+dat2 <- merge(meta2, dat2, by = "IDs", all.x = TRUE)
+dat3 <- merge(meta3, dat3, by = "IDs", all.x = TRUE)
+
+df1 <- dat1[!is.na(dat1[,4]), ]
+df2 <- dat2[!is.na(dat2[,4]), ]
+df3 <- dat3[!is.na(dat3[,4]), ]
+
+df1 <- df1 %>% distinct(IDs, .keep_all = TRUE)
+df2 <- df2 %>% distinct(IDs, .keep_all = TRUE)
+df3 <- df3 %>% distinct(IDs, .keep_all = TRUE)
+
+
+df1<-subset(df1,Diagnosis!="CD")
+df2<-subset(df2,Diagnosis!="CD")
+df3<-subset(df3,Diagnosis!="CD")
+
+df1<-subset(df1,Diagnosis!="CD_PSC")
+df2<-subset(df2,Diagnosis!="CD_PSC")
+df3<-subset(df3,Diagnosis!="CD_PSC")
+
+taxa1<-df1[,-c(1:7)]
+taxa2<-df2[,-c(1:7)]
+taxa3<-df3[,-c(1:7)]
+
+meta1<-df1[,c(1:7)]
+meta2<-df2[,c(1:7)]
+meta3<-df3[,c(1:7)]
+
+taxa1 <- taxa1[, colSums(taxa1 != 0) > 0]
+taxa2 <- taxa2[, colSums(taxa2 != 0) > 0]
+taxa3 <- taxa3[, colSums(taxa3 != 0) > 0]
+
+mat1 <- decostand(taxa1, "rclr")
+mat2 <- decostand(taxa2, "rclr")
+mat3 <- decostand(taxa3, "rclr")
+
+AD1<-vegdist(mat1,method="euclidean") 
+AD2<-vegdist(mat2,method="euclidean") 
+AD3<-vegdist(mat3,method="euclidean") 
+
+dis1 <-as.dist(as.matrix(AD1))
+dis2 <-as.dist(as.matrix(AD2))
+dis3 <-as.dist(as.matrix(AD3))
+
+dist1 <-as.matrix(dis1)
+dist2 <-as.matrix(dis2)
+dist3 <-as.matrix(dis3)
+
+colnames(dist1)<-meta1$IDs
+colnames(dist2)<-meta2$IDs
+colnames(dist3)<-meta3$IDs
+
+row.names(dist1)<-meta1$IDs
+row.names(dist2)<-meta2$IDs
+row.names(dist3)<-meta3$IDs
+
+dist1[lower.tri(dist1)]=NA
+dist2[lower.tri(dist2)]=NA
+dist3[lower.tri(dist3)]=NA
+
+#data format transfer
+AD1<- melt(dist1, id.var = "subject1",variable.name = "subject2", value.name = "AD")
+AD2<- melt(dist2, id.var = "subject1",variable.name = "subject2", value.name = "AD")
+AD3<- melt(dist3, id.var = "subject1",variable.name = "subject2", value.name = "AD")
+
+# 
+AD1<-AD1[which(AD1$AD!="0"&AD1$AD!="NA"),]
+AD2<-AD2[which(AD2$AD!="0"&AD2$AD!="NA"),]
+AD3<-AD3[which(AD3$AD!="0"&AD3$AD!="NA"),]
+
+meta1<-meta1[,c(1,4,6)]
+meta2<-meta2[,c(1,4,6)]
+meta3<-meta3[,c(1,4,6)]
+
+meta1 <- meta1 %>% filter(!is.na(Smoking))
+meta2 <- meta2 %>% filter(!is.na(Smoking))
+meta3 <- meta3 %>% filter(!is.na(Smoking))
+
+names(AD1)[1]<-c("IDs")
+names(AD2)[1]<-c("IDs")  
+names(AD3)[1]<-c("IDs")  
+
+AD1 <- merge(meta1, AD1, by = "IDs", all.x = TRUE)  
+AD2 <- merge(meta2, AD2, by = "IDs", all.x = TRUE)   
+AD3 <- merge(meta3, AD3, by = "IDs", all.x = TRUE)   
+
+names(AD1)<-c("ID1","Diagnosis1","Smoking1","IDs","AD")
+names(AD2)<-c("ID1","Diagnosis1","Smoking1","IDs","AD")
+names(AD3)<-c("ID1","Diagnosis1","Smoking1","IDs","AD")
+
+AD1 <- merge(meta1, AD1, by = "IDs", all.x = TRUE)  
+AD2 <- merge(meta2, AD2, by = "IDs", all.x = TRUE)   
+AD3 <- merge(meta3, AD3, by = "IDs", all.x = TRUE)   
+
+names(AD1)<-c("ID1","Diagnosis1","Smoking1","ID2","Diagnosis2","Smoking2","AD")
+names(AD2)<-c("ID1","Diagnosis1","Smoking1","ID2","Diagnosis2","Smoking2","AD")
+names(AD3)<-c("ID1","Diagnosis1","Smoking1","ID2","Diagnosis2","Smoking2","AD")
+
+AD1 <- AD1 %>% filter(!is.na(AD))
+AD2 <- AD2 %>% filter(!is.na(AD))
+AD3 <- AD3 %>% filter(!is.na(AD))
+
+AD1_subset <- AD1[(AD1$Diagnosis1 %in% c("CTRL", "UC")) & (AD1$Diagnosis2 %in% c("CTRL", "UC")), ]
+AD2_subset <- AD2[(AD2$Diagnosis1 %in% c("CTRL", "UC")) & (AD2$Diagnosis2 %in% c("CTRL", "UC")), ]
+AD3_subset <- AD3[(AD3$Diagnosis1 %in% c("CTRL", "UC")) & (AD3$Diagnosis2 %in% c("CTRL", "UC")), ]
+
+AD1_subset <- AD1_subset[!(AD1_subset$Diagnosis1 == "CTRL" & AD1_subset$Diagnosis2 == "CTRL") & 
+                           !(AD1_subset$Diagnosis1 == "UC" & AD1_subset$Diagnosis2 == "UC"), ]
+AD2_subset <- AD2_subset[!(AD2_subset$Diagnosis1 == "CTRL" & AD2_subset$Diagnosis2 == "CTRL") & 
+                           !(AD2_subset$Diagnosis1 == "UC" & AD2_subset$Diagnosis2 == "UC"), ]
+AD3_subset <- AD3_subset[!(AD3_subset$Diagnosis1 == "CTRL" & AD3_subset$Diagnosis2 == "CTRL") & 
+                           !(AD3_subset$Diagnosis1 == "UC" & AD3_subset$Diagnosis2 == "UC"), ]
+
+
+Ad1_d1<-subset(AD1_subset, Diagnosis1=="CTRL")
+Ad1_d2<-subset(AD1_subset, Diagnosis2=="CTRL")
+
+Ad2_d1<-subset(AD2_subset, Diagnosis1=="CTRL")
+Ad2_d2<-subset(AD2_subset, Diagnosis2=="CTRL")
+
+Ad3_d1<-subset(AD3_subset, Diagnosis1=="CTRL")
+Ad3_d2<-subset(AD3_subset, Diagnosis2=="CTRL")
+
+
+Former_Ad1_d1<-subset(Ad1_d1, Smoking1=="Former")
+Smoker_Ad1_d1<-subset(Ad1_d1, Smoking1=="Smoker")
+Never_Ad1_d1<-subset(Ad1_d1, Smoking1=="Never")
+
+Former_Ad2_d1<-subset(Ad2_d1, Smoking1=="Former")
+Smoker_Ad2_d1<-subset(Ad2_d1, Smoking1=="Smoker")
+Never_Ad2_d1<-subset(Ad2_d1, Smoking1=="Never")
+
+Former_Ad3_d1<-subset(Ad3_d1, Smoking1=="Former")
+Smoker_Ad3_d1<-subset(Ad3_d1, Smoking1=="Smoker")
+Never_Ad3_d1<-subset(Ad3_d1, Smoking1=="Never")
+
+
+Former_Ad1_d2<-subset(Ad1_d2, Smoking2=="Former")
+Smoker_Ad1_d2<-subset(Ad1_d2, Smoking2=="Smoker")
+Never_Ad1_d2<-subset(Ad1_d2, Smoking2=="Never")
+
+Former_Ad2_d2<-subset(Ad2_d2, Smoking2=="Former")
+Smoker_Ad2_d2<-subset(Ad2_d2, Smoking2=="Smoker")
+Never_Ad2_d2<-subset(Ad2_d2, Smoking2=="Never")
+
+Former_Ad3_d2<-subset(Ad3_d2, Smoking2=="Former")
+Smoker_Ad3_d2<-subset(Ad3_d2, Smoking2=="Smoker")
+Never_Ad3_d2<-subset(Ad3_d2, Smoking2=="Never")
+
+
+Former_Ad1<-rbind(Former_Ad1_d1, Former_Ad1_d2)
+Smoker_Ad1<-rbind(Smoker_Ad1_d1, Smoker_Ad1_d2)
+Never_Ad1<-rbind(Never_Ad1_d1, Never_Ad1_d2)
+
+Former_Ad2<-rbind(Former_Ad2_d1, Former_Ad2_d2)
+Smoker_Ad2<-rbind(Smoker_Ad2_d1, Smoker_Ad2_d2)
+Never_Ad2<-rbind(Never_Ad2_d1, Never_Ad2_d2)
+
+Former_Ad3<-rbind(Former_Ad3_d1, Former_Ad3_d2)
+Smoker_Ad3<-rbind(Smoker_Ad3_d1, Smoker_Ad3_d2)
+Never_Ad3<-rbind(Never_Ad3_d1, Never_Ad3_d2)
+
+AD1_res<-Former_Ad1[,c(1,7)]
+AD1_res$Index<-"Ex_smoker"
+AD1_res<-AD1_res[,-1]
+
+AD2_res<-Former_Ad2[,c(1,7)]
+AD2_res$Index<-"Ex_smoker"
+AD2_res<-AD2_res[,-1]
+
+AD3_res<-Former_Ad3[,c(1,7)]
+AD3_res$Index<-"Ex_smoker"
+AD3_res<-AD3_res[,-1]
+
+
+AD1_res2<-Smoker_Ad1[,c(1,7)]
+AD1_res2$Index<-"Smoker"
+AD1_res2<-AD1_res2[,-1]
+
+AD2_res2<-Smoker_Ad2[,c(1,7)]
+AD2_res2$Index<-"Smoker"
+AD2_res2<-AD2_res2[,-1]
+
+AD3_res2<-Smoker_Ad3[,c(1,7)]
+AD3_res2$Index<-"Smoker"
+AD3_res2<-AD3_res2[,-1]
+
+
+AD1_res3<-Never_Ad1[,c(1,7)]
+AD1_res3$Index<-"Nonsmoker"
+AD1_res3<-AD1_res3[,-1]
+
+AD2_res3<-Never_Ad2[,c(1,7)]
+AD2_res3$Index<-"Nonsmoker"
+AD2_res3<-AD2_res3[,-1]
+
+AD3_res3<-Never_Ad3[,c(1,7)]
+AD3_res3$Index<-"Nonsmoker"
+AD3_res3<-AD3_res3[,-1]
+
+
+AD1_final<-rbind(AD1_res, AD1_res2, AD1_res3)
+AD2_final<-rbind(AD2_res, AD2_res2, AD2_res3)
+AD3_final<-rbind(AD3_res, AD3_res2, AD3_res3)
+
+AD1_final$Index <- as.factor(AD1_final$Index)
+AD2_final$Index <- as.factor(AD2_final$Index)
+AD3_final$Index <- as.factor(AD3_final$Index)
+
+my_comparisons <- list(c("Ex_smoker", "Nonsmoker"),c("Nonsmoker", "Smoker"),c("Ex_smoker", "Smoker"))
+
+
+p01 <- ggplot(data = AD1_final, aes(x = Index, y = AD, fill = Index))
+p01 <- p01 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p01 <- p01 + geom_boxplot(aes(fill = Index), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p01 <- p01 + geom_jitter(aes(x = as.numeric(Index) + 0.15), width = .03, height = 0, alpha = 0.02) 
+p01 <- p01 + theme_bw() 
+p01 <- p01 + theme(
+  plot.background = element_blank(),
+  axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+  axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+  axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+  axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+  panel.border = element_blank(),
+  axis.line = element_line(colour = "black", linewidth = 0.3),
+  legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+  legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+  panel.grid.major = element_blank(),
+  panel.grid.minor = element_blank(),
+  panel.background = element_rect(colour = "black", linewidth = 0.5),
+  plot.title = element_text(size = 10, hjust = 0.5)) 
+p01 <- p01 + scale_fill_brewer(palette = "Paired") 
+p01 <- p01 + ylab("Aitchison distance") 
+p01 <- p01 + xlab("Index") 
+p01 <- p01 + theme(legend.position = "none") 
+p01 <- p01 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test")
+p01 <- p01 + ggtitle("Saliva")
+
+p02 <- ggplot(data = AD2_final, aes(x = Index, y = AD, fill = Index))
+p02 <- p02 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p02 <- p02 + geom_boxplot(aes(fill = Index), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p02 <- p02 + geom_jitter(aes(x = as.numeric(Index) + 0.15), width = .03, height = 0, alpha = 0.02) 
+p02 <- p02 + theme_bw() 
+p02 <- p02 + theme(
+  plot.background = element_blank(),
+  axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+  axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+  axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+  axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+  panel.border = element_blank(),
+  axis.line = element_line(colour = "black", linewidth = 0.3),
+  legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+  legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+  panel.grid.major = element_blank(),
+  panel.grid.minor = element_blank(),
+  panel.background = element_rect(colour = "black", linewidth = 0.5), plot.title = element_text(size = 10, hjust = 0.5)) 
+p02 <- p02 + scale_fill_brewer(palette = "Paired") 
+p02 <- p02 + ylab("Aitchison distance") 
+p02 <- p02 + xlab("Index") 
+p02 <- p02 + theme(legend.position = "none") 
+p02 <- p02 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test")
+p02 <- p02 + ggtitle("Tongue")
+
+p03 <- ggplot(data = AD3_final, aes(x = Index, y = AD, fill = Index))
+p03 <- p03 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p03 <- p03 + geom_boxplot(aes(fill = Index), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p03 <- p03 + geom_jitter(aes(x = as.numeric(Index) + 0.15), width = .03, height = 0, alpha = 0.02) 
+p03 <- p03 + theme_bw() 
+p03 <- p03 + theme(
+  plot.background = element_blank(),
+  axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+  axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+  axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+  axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+  panel.border = element_blank(),
+  axis.line = element_line(colour = "black", linewidth = 0.3),
+  legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+  legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+  panel.grid.major = element_blank(),
+  panel.grid.minor = element_blank(),
+  panel.background = element_rect(colour = "black", linewidth = 0.5), plot.title = element_text(size = 10, hjust = 0.5)) 
+p03 <- p03 + scale_fill_brewer(palette = "Paired") 
+p03 <- p03 + ylab("Aitchison distance") 
+p03 <- p03 + xlab("Index") 
+p03 <- p03 + theme(legend.position = "none") 
+p03 <- p03 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test")
+p03 <- p03 + ggtitle("Stool")
+
+
+####### differential taxa on UC and controls with different smoking status #####################
+
+library(vegan)
+library(ape)
+library(ggplot2)
+library(ggpubr)
+library(tidyverse)
+library(readxl)
+library(cowplot)
+library(reshape2)
+library(extrafont)
+library(ggdist)
+library(dplyr)
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Translocation")
+Res1 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_microbiome_all.xlsx"
+Res2 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/Orca_Metadata_Full.xlsx"
+
+dat1 <- read_excel(path = Res1,sheet = "Species_saliva")
+dat2 <- read_excel(path = Res1,sheet = "Species_tongue")
+dat3 <- read_excel(path = Res1,sheet = "Species_fecal")
+dat4 <- read_excel(path = Res2,sheet = "ORCA_meta_final")
+dat5 <- read_excel(path = Res1,sheet = "Taxonomy")
+
+dat1 <- dat1 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat2 <- dat2 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat3 <- dat3 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+
+dat4<-dat4[,c(1,3,4,6,9,111)]
+names(dat4)[[1]]<-c("IDs")
+
+meta1<- dat4 %>% filter(IDs %in% dat1$IDs)
+meta2<- dat4 %>% filter(IDs %in% dat2$IDs)
+meta3<- dat4 %>% filter(IDs %in% dat3$IDs)
+
+dat1 <- merge(meta1, dat1, by = "IDs", all.x = TRUE)
+dat2 <- merge(meta2, dat2, by = "IDs", all.x = TRUE)
+dat3 <- merge(meta3, dat3, by = "IDs", all.x = TRUE)
+
+df1 <- dat1[!is.na(dat1[,4]), ]
+df2 <- dat2[!is.na(dat2[,4]), ]
+df3 <- dat3[!is.na(dat3[,4]), ]
+
+df1 <- df1 %>% distinct(IDs, .keep_all = TRUE)
+df2 <- df2 %>% distinct(IDs, .keep_all = TRUE)
+df3 <- df3 %>% distinct(IDs, .keep_all = TRUE)
+
+
+df1<-subset(df1,Diagnosis!="CD")
+df2<-subset(df2,Diagnosis!="CD")
+df3<-subset(df3,Diagnosis!="CD")
+
+df1<-subset(df1,Diagnosis!="CD_PSC")
+df2<-subset(df2,Diagnosis!="CD_PSC")
+df3<-subset(df3,Diagnosis!="CD_PSC")
+
+taxa1<-df1[,-c(1:7)]
+taxa2<-df2[,-c(1:7)]
+taxa3<-df3[,-c(1:7)]
+
+meta1<-df1[,c(1:7)]
+meta2<-df2[,c(1:7)]
+meta3<-df3[,c(1:7)]
+
+taxa1 <- taxa1[rowSums(taxa1 != 0) > 0, ]
+taxa2 <- taxa2[rowSums(taxa2 != 0) > 0, ]
+taxa3 <- taxa3[rowSums(taxa3 != 0) > 0, ]
+
+species1<-cbind(meta1, taxa1)
+species2<-cbind(meta2, taxa2)
+species3<-cbind(meta3, taxa3)
+
+Con1<-subset(species1,Diagnosis=="CTRL")
+Con2<-subset(species2,Diagnosis=="CTRL")
+Con3<-subset(species3,Diagnosis=="CTRL")
+
+con1_F<-subset(Con1,Smoking=="Former")
+con1_S<-subset(Con1,Smoking=="Smoker")
+con1_N<-subset(Con1,Smoking=="Never")
+
+con2_F<-subset(Con2,Smoking=="Former")
+con2_S<-subset(Con2,Smoking=="Smoker")
+con2_N<-subset(Con2,Smoking=="Never")
+
+con3_F<-subset(Con3,Smoking=="Former")
+con3_S<-subset(Con3,Smoking=="Smoker")
+con3_N<-subset(Con3,Smoking=="Never")
+
+UC1<-subset(species1,Diagnosis=="UC")
+UC2<-subset(species2,Diagnosis=="UC")
+UC3<-subset(species3,Diagnosis=="UC")
+
+UC_PSC1<-subset(species1,Diagnosis=="UC_PSC")
+UC_PSC2<-subset(species2,Diagnosis=="UC_PSC")
+UC_PSC3<-subset(species3,Diagnosis=="UC_PSC")
+
+##form different comparisons
+com1<-rbind(con1_F, UC1)
+com2<-rbind(con1_S, UC1)
+com3<-rbind(con1_N, UC1)
+com4<-rbind(con1_F, UC_PSC1)
+com5<-rbind(con1_S, UC_PSC1)
+com6<-rbind(con1_N, UC_PSC1)
+
+com7<-rbind(con2_F, UC2)
+com8<-rbind(con2_S, UC2)
+com9<-rbind(con2_N, UC2)
+com10<-rbind(con2_F, UC_PSC2)
+com11<-rbind(con2_S, UC_PSC2)
+com12<-rbind(con2_N, UC_PSC2)
+
+com13<-rbind(con3_F, UC3)
+com14<-rbind(con3_S, UC3)
+com15<-rbind(con3_N, UC3)
+com16<-rbind(con3_F, UC_PSC3)
+com17<-rbind(con3_S, UC_PSC3)
+com18<-rbind(con3_N, UC_PSC3)
+
+species_list<-list(com1, com2, com3, com4, com5, com6, com7,com8,com9, com10,com11, com12, com13, com14, com15, com16, com17,com18)
+
+
+##### maaslin2 
+for (i in 1:length(species_list)){
+  table<-species_list[[i]]
+  table <- table %>% distinct(IDs, .keep_all = TRUE)
+  table <- table %>% column_to_rownames(var = "IDs")
+  meta<-table[,c(1:6)]
+  species<-table[,-c(1:6)]
+  species<-species[colSums(species!=0) >= 1]
+  set.seed(123)
+  setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/UC_Con")
+  fit_data = Maaslin2(
+  input_data = species,
+  input_metadata = meta,
+  output = paste0("IBD_maaslin_species_UC_CON", i),
+  fixed_effects = c("Diagnosis","Age","Gender"))
+}
+
+
+###################### load significant results ######################
+result1<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/UC_Con/IBD_maaslin_species_UC_CON1/all_results.tsv", header=T)
+result2<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/UC_Con/IBD_maaslin_species_UC_CON2/all_results.tsv", header=T)
+result3<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/UC_Con/IBD_maaslin_species_UC_CON3/all_results.tsv", header=T)
+result4<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/UC_Con/IBD_maaslin_species_UC_CON7/all_results.tsv", header=T)
+result5<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/UC_Con/IBD_maaslin_species_UC_CON8/all_results.tsv", header=T)
+result6<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/UC_Con/IBD_maaslin_species_UC_CON9/all_results.tsv", header=T)
+result7<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/UC_Con/IBD_maaslin_species_UC_CON13/all_results.tsv", header=T)
+result8<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/UC_Con/IBD_maaslin_species_UC_CON14/all_results.tsv", header=T)
+result9<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/UC_Con/IBD_maaslin_species_UC_CON15/all_results.tsv", header=T)
+
+result1<-subset(result1, metadata=="Diagnosis")
+result2<-subset(result2, metadata=="Diagnosis")
+result3<-subset(result3, metadata=="Diagnosis")
+result4<-subset(result4, metadata=="Diagnosis")
+result5<-subset(result5, metadata=="Diagnosis")
+result6<-subset(result6, metadata=="Diagnosis")
+
+
+sig1 <- result1[result1$qval < 0.25, ]
+sig2 <- result2[result2$qval < 0.25, ]
+sig3 <- result3[result3$qval < 0.25, ]
+sig4 <- result4[result4$qval < 0.25, ]
+sig5 <- result5[result5$qval < 0.25, ]
+sig6 <- result6[result6$qval < 0.25, ]
+
+
+sign_species<-rbind(sig1, sig2,sig3,sig4,sig5,sig6)
+sign_species<-unique(sign_species$feature)
+
+res1 <- result1[result1$feature %in% sign_species, ]
+res2 <- result2[result2$feature %in% sign_species, ]
+res3 <- result3[result3$feature %in% sign_species, ]
+res4 <- result4[result4$feature %in% sign_species, ]
+res5 <- result5[result5$feature %in% sign_species, ]
+res6 <- result6[result6$feature %in% sign_species, ]
+
+
+res1 <- res1[,c(1,3,4,8,9)]
+res2 <- res2[,c(1,3,4,8,9)]
+res3 <- res3[,c(1,3,4,8,9)]
+res4 <- res4[,c(1,3,4,8,9)]
+res5 <- res5[,c(1,3,4,8,9)]
+res6 <- res6[,c(1,3,4,8,9)]
+
+
+res<-list(res1,res2,res3,res4,res5,res6)
+res_aligned<-list()
+
+for (i in 1:6){
+  df<-res[[i]]
+  aligned <- data.frame(feature = sign_species,value = 0,coef = 0,pval = 1,qval = 1)
+  for (species in aligned$feature) {
+  match_row <- df[df$feature == species, ]
+  if (nrow(match_row) > 0) {
+    aligned[aligned$feature == species, 2:5] <- match_row[1, 2:5]
+  }
+  res_aligned[[i]]<-aligned
+}
+}
+
+#saliva
+sa_res1<-res_aligned[[1]]
+sa_res2<-res_aligned[[2]]
+sa_res3<-res_aligned[[3]]
+
+sa_res1$Type<-c("Ex_smoker")
+sa_res2$Type<-c("Smoker")
+sa_res3$Type<-c("Nonsmoker")
+
+to_res1<-res_aligned[[4]]
+to_res2<-res_aligned[[5]]
+to_res3<-res_aligned[[6]]
+
+to_res1$Type<-c("Ex_smoker")
+to_res2$Type<-c("Smoker")
+to_res3$Type<-c("Nonsmoker")
+
+
+sa_res<-rbind(sa_res1,sa_res2,sa_res3)
+to_res<-rbind(to_res1,to_res2,to_res3)
+
+sa_res$Log<-(-log(sa_res$qval))
+to_res$Log<-(-log(to_res$qval))
+
+sa_res$label <- ifelse(sa_res$coef > 0, "P", ifelse(sa_res$coef < 0, "N", "Z"))
+to_res$label <- ifelse(to_res$coef > 0, "P", ifelse(to_res$coef < 0, "N", "Z"))
+
+
+sa_res$feature <- sub("^s__", "", sa_res$feature)
+to_res$feature <- sub("^s__", "", to_res$feature)
+
+
+color_palette<-c("#1B9E77","#D95F02","#F9F9F9")
+
+#########ggplot2
+p04 <- ggplot(data = sa_res, aes(x=Type, y=feature))
+p04 <- p04 + geom_point(aes(color = label,size = Log), alpha = 0.9)
+p04 <- p04 + geom_text(data = subset(sa_res, qval <= 0.25), aes(label = "*"), color = "white", size = 4,nudge_x = 0, nudge_y = -0.2)
+p04 <- p04 + scale_size(range = c(0.5,5))
+p04 <- p04 + scale_color_manual(values = color_palette)
+p04 <- p04 + theme_light()
+p04 <- p04 + theme(axis.text.x=element_text(angle = 30, hjust = 1,colour="black",family="Arial",size=8,face="plain"), #设置x轴刻度标签的字体显示倾斜角度为15度，并向下调整1(hjust = 1)，字体簇为Arial大
+                   axis.text.y=element_text(colour="black",family="Arial",size=8,face="italic"), #设置y轴刻度标签的字体簇，字体大小，字体样式为plain
+                   axis.title.y=element_text(family="Arial",size = 12,face="plain"), #设置y轴标题的字体属性
+                   axis.title.x=element_text(family="Arial",size = 12,face="plain"),
+                   panel.border = element_rect(colour = "black", fill=NA, size=0.5),axis.line = element_line(colour = "black",size=0.3), #去除默认填充的灰色，并将x=0轴和y=0轴加粗显示(size=1)
+                   legend.text=element_text(face="plain", family="Arial", colour="black",  #设置图例的子标题的字体属性
+                                            size=6),
+                   legend.title=element_text(face="plain", family="Arial", colour="black", #设置图例的总标题的字体属性
+                                             size=6),   #不显示网格线
+                   panel.grid.minor = element_blank(),
+                   panel.grid.major = element_line(color = "gray90", size = 0.01),
+                   panel.background = element_blank(), plot.title = element_text(size = 10, hjust = 0.5))
+p04 <- p04 + ylab(NULL)
+p04 <- p04 + xlab(NULL)
+p04 <- p04 + theme(legend.position = "none") 
+p04 <- p04 + ggtitle("Saliva")
+
+p05 <- ggplot(data = to_res, aes(x=Type, y=feature))
+p05 <- p05 + geom_point(aes(color = label,size = Log), alpha = 0.9)
+p05 <- p05 + geom_text(data = subset(to_res, qval <= 0.25), aes(label = "*"), color = "white", size = 4,nudge_x = 0, nudge_y = -0.2)
+p05 <- p05 + scale_size(range = c(0.5, 5))
+p05 <- p05 + scale_color_manual(values = color_palette)
+p05 <- p05 + theme_light()
+p05 <- p05 + theme(axis.text.x=element_text(angle = 30, hjust = 1,colour="black",family="Arial",size=8,face="plain"), #设置x轴刻度标签的字体显示倾斜角度为15度，并向下调整1(hjust = 1)，字体簇为Arial大
+                   axis.text.y=element_blank(), #设置y轴刻度标签的字体簇，字体大小，字体样式为plain
+                   axis.title.y=element_text(family="Arial",size = 12,face="plain"), #设置y轴标题的字体属性
+                   axis.title.x=element_text(family="Arial",size = 12,face="plain"),
+                   panel.border = element_rect(colour = "black", fill=NA, size=0.5),axis.line = element_line(colour = "black",size=0.3), #去除默认填充的灰色，并将x=0轴和y=0轴加粗显示(size=1)
+                   legend.text=element_text(face="plain", family="Arial", colour="black",  #设置图例的子标题的字体属性
+                                            size=6),
+                   legend.title=element_text(face="plain", family="Arial", colour="black", #设置图例的总标题的字体属性
+                                             size=6),   #不显示网格线
+                   panel.grid.minor = element_blank(),
+                   panel.grid.major = element_line(color = "gray90", size = 0.01),
+                   panel.background = element_blank(), plot.title = element_text(size = 10, hjust = 0.5))
+p05 <- p05 + ylab(NULL)
+p05 <- p05 + xlab(NULL)
+#p05 <- p05 + coord_flip()
+p05 <- p05 + theme(legend.key.size = unit(0.3, 'cm'))
+p05 <- p05 + ggtitle("Tongue")
+
+################### validatation of two species from Rosetta and IBD cohorts ##############
+######### Rosetta cohort
+library(vegan)
+library(ape)
+library(ggplot2)
+library(ggpubr)
+library(tidyverse)
+library(readxl)
+library(cowplot)
+library(reshape2)
+library(extrafont)
+library(Maaslin2)
+library(dplyr)
+
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Translocation")
+Res1 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ROSETTA Metadata Extract.xlsx"
+Res2 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_microbiome_all.xlsx"
+
+
+dat1 <- read_excel(path = Res1,sheet = "Species")
+dat2 <- read_excel(path = Res1,sheet = "Metadata")
+dat3 <- read_excel(path = Res2,sheet = "Species_fecal")
+dat3$ID <- gsub("_mp4$", "", dat3$ID)
+
+meta<-dat2[,c(1,9,11,16)]
+names(meta)<-c("ID","Sex","Age","Diagnosis")
+
+overlap1 = intersect(dat1$ID, meta$ID)
+
+dat1 = dat1[dat1$ID %in% overlap1,]
+meta = meta[meta$ID %in% overlap1,]
+
+meta1 <- meta[meta$Diagnosis %in% c("CTRL", "UC"), ]
+meta2 <- meta[meta$Diagnosis %in% c("CTRL", "UC_PSC"), ]
+  
+df1 = dat1[dat1$ID %in% meta1$ID,]
+df2 = dat1[dat1$ID %in% meta2$ID,]
+
+df1 <- df1[order(df1$ID), ]
+df2 <- df2[order(df2$ID), ]
+
+meta1 <- meta1[order(meta1$ID), ]
+meta2 <- meta2[order(meta2$ID), ]
+
+taxa1<-cbind(meta1,df1)
+taxa2<-cbind(meta2,df2)
+
+species1<-taxa1[,-c(1:5)]
+metadata1 = taxa1[,c(1:4)]
+
+species2<-taxa2[,-c(1:5)]
+metadata2 = taxa2[,c(1:4)]
+
+rownames(species1) <- taxa1$ID
+rownames(metadata1) <- taxa1$ID
+rownames(species2) <- taxa2$ID
+rownames(metadata2) <- taxa2$ID
+
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/Validation")
+#fit_data = Maaslin2(input_data = species1,input_metadata = metadata1,output = "Rosetta_validation_UC",fixed_effects = c("Diagnosis","Age","Sex"))
+#fit_data = Maaslin2(input_data = species2,input_metadata = metadata2,output = "Rosetta_validation_UC_PSC",fixed_effects = c("Diagnosis","Age","Sex"))
+
+###### visualize
+meta <- meta[order(meta$ID), ]
+dat1 <- dat1[order(dat1$ID), ]
+final<-cbind(meta, dat1)
+
+final<-final[,c(1:4,27,33)]
+
+final$Vr<-log10(final$s__Veillonella_rogosae+0.000001)
+final$Gs<-log10(final$s__Gemella_sanguinis+0.000001)
+
+final<-subset(final, Diagnosis!="CD")
+final<-subset(final, Diagnosis!="CD_PSC")
+final<-subset(final, Diagnosis!="PSC")
+final<-subset(final, Diagnosis!="UC_PSC")
+
+final$Diagnosis <- factor(final$Diagnosis,levels=unique(c("CTRL","UC")))
+
+my_comparisons <- list( c("CTRL", "UC"))
+
+
+p07 <- ggplot(data = final, aes(x = Diagnosis, y = Gs, fill = Diagnosis))
+p07 <- p07 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p07 <- p07 + geom_boxplot(aes(fill = Diagnosis), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p07 <- p07 + geom_jitter(aes(x = as.numeric(Diagnosis) + 0.15), width = .03, height = 0, alpha = 0.05) 
+p07 <- p07 + theme_bw() 
+p07 <- p07 + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5), plot.title = element_text(size = 10, hjust = 0.5)) 
+p07 <- p07 + scale_fill_brewer(palette = "Paired") 
+p07 <- p07 + ylab("Gemella_sanguinis") 
+p07 <- p07 + xlab("Diagnosis") 
+p07 <- p07 + theme(legend.position = "none") 
+p07 <- p07 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test",method.args = list(alternative = "less"))
+p07 <- p07 + ggtitle("Rosetta validation")
+
+p08 <- ggplot(data = final, aes(x = Diagnosis, y = Vr, fill = Diagnosis))
+p08 <- p08 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p08 <- p08  + geom_boxplot(aes(fill = Diagnosis), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p08 <- p08  + geom_jitter(aes(x = as.numeric(Diagnosis) + 0.15), width = .03, height = 0, alpha = 0.05) 
+p08 <- p08  + theme_bw() 
+p08 <- p08  + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5), plot.title = element_text(size = 10, hjust = 0.5)) 
+p08 <- p08 + scale_fill_brewer(palette = "Paired") 
+p08 <- p08  + ylab("Veillonella_rogosae") 
+p08 <- p08  + xlab("Diagnosis") 
+p08 <- p08  + theme(legend.position = "none") 
+p08 <- p08  + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test",method.args = list(alternative = "less"))
+p08 <- p08 + ggtitle("Rosetta validation")
+############## IBD global micorbiome datasets
+library(vegan)
+library(ape)
+library(ggplot2)
+library(ggpubr)
+library(tidyverse)
+library(readxl)
+library(cowplot)
+library(reshape2)
+library(extrafont)
+library(Maaslin2)
+library(dplyr)
+library(ggdist)  
+
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/Validation")
+Res1 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/IBD_external_validation.xlsx"
+
+
+dat1 <- read_excel(path = Res1,sheet = "Species")
+dat2 <- read_excel(path = Res1,sheet = "meta")
+dat3 <- read_excel(path = Res1,sheet = "data")
+
+
+dat3[-1] <- lapply(dat3[-1], function(x) as.numeric(as.character(x)))
+
+# Calculate the total species abundance for each individual (sum of all species values across columns)
+dat3$total_abundance <- rowSums(dat3[, -1])  # Exclude the first column (ID)
+
+# Filter rows where total abundance >= 0.1
+dat3 <- dat3[dat3$total_abundance >= 0, ]
+
+# Remove the temporary "total_abundance" column
+dat3 <- dat3[, -ncol(dat3)]
+
+dat4 <- dat3[, c("ID", "species_Gemella sanguinis","species_Veillonella rogosae")]
+
+dat4 <- merge(dat4, dat2, by = "ID", all.x = TRUE)
+
+
+dat4$Vr<-log10(dat4$`species_Veillonella rogosae`+0.000001)
+dat4$Gs<-log10(dat4$`species_Gemella sanguinis`+0.000001)
+
+dat4 <- dat4 %>% mutate(Diagnosis = recode(Diagnosis, "Control" = "CTRL"))
+dat4$Diagnosis <- factor(dat4$Diagnosis,levels=unique(c("CTRL","UC")))
+my_comparisons <- list( c("CTRL", "UC"))
+
+p09 <- ggplot(data = dat4, aes(x = Diagnosis, y = Gs, fill = Diagnosis))
+p09 <- p09 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p09 <- p09 + geom_boxplot(aes(fill = Diagnosis), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p09 <- p09 + geom_jitter(aes(x = as.numeric(Diagnosis) + 0.15), width = .03, height = 0, alpha = 0.05) 
+p09 <- p09 + theme_bw() 
+p09 <- p09 + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5), plot.title = element_text(size = 10, hjust = 0.5)) 
+p09 <- p09 + scale_fill_brewer(palette = "Paired") 
+p09 <- p09 + ylab("Gemella sanguinis (relative abundance)") 
+p09 <- p09 + xlab("Diagnosis") 
+p09 <- p09 + theme(legend.position = "none") 
+p09 <- p09 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test",method.args = list(alternative = "less"))
+p09 <- p09 + ggtitle("External validation")
+
+p10 <- ggplot(data = dat4, aes(x = Diagnosis, y = Vr, fill = Diagnosis))
+p10 <- p10 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p10 <- p10 + geom_boxplot(aes(fill = Diagnosis), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p10 <- p10 + geom_jitter(aes(x = as.numeric(Diagnosis) + 0.15), width = .03, height = 0, alpha = 0.05) 
+p10 <- p10 + theme_bw() 
+p10 <- p10 + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5), plot.title = element_text(size = 10, hjust = 0.5)) 
+p10 <- p10 + scale_fill_brewer(palette = "Paired") 
+p10 <- p10 + ylab("Veillonella rogosae (relative abundance)") 
+p10 <- p10 + xlab("Diagnosis") 
+p10 <- p10 + theme(legend.position = "none") 
+p10 <- p10 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test",method.args = list(alternative = "less"))
+p10 <- p10 + ggtitle("External validation")
+
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/Species")
+
+plt1 <- plot_grid(p01, p02, ncol=2,labels=c("a","b"),label_size = 12, label_fontface = "bold")
+plt2 <- plot_grid(p03, p09, p10, ncol=3,labels=c("c","d","e"),label_size = 12, label_fontface = "bold", rel_widths = c(1,0.5,0.5))
+plt3 <- plot_grid(plt1, plt2,ncol=1,labels=c(" "," "))
+plt4 <- plot_grid(p04, p05, ncol=2,labels=c("f"," "),rel_widths = c(1,0.5),label_size = 12, label_fontface = "bold")
+
+plt5 <- plot_grid(plt3, plt4,ncol=2,labels=c(" "," "),rel_widths = c(1,0.7))
+
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/UC_Con")
+save_plot("IBD_Fig5_v2.pdf", plt5, base_width =12,base_height =8)
+
+
+```
+
+
+
+
+
+```{r}
+############### Part 6， fig 6 Smoking and CD ################################
+rm(list=ls())
+library(vegan)
+library(ape)
+library(ggplot2)
+library(ggpubr)
+library(tidyverse)
+library(readxl)
+library(cowplot)
+library(reshape2)
+library(extrafont)
+
+library(dplyr)
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Translocation")
+Res1 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_microbiome_all.xlsx"
+Res2 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/Orca_Metadata_Full.xlsx"
+
+dat1 <- read_excel(path = Res1,sheet = "Species_saliva")
+dat2 <- read_excel(path = Res1,sheet = "Species_tongue")
+dat3 <- read_excel(path = Res1,sheet = "Species_fecal")
+dat4 <- read_excel(path = Res2,sheet = "ORCA_meta_final")
+dat5 <- read_excel(path = Res1,sheet = "Taxonomy")
+
+dat1 <- dat1 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat2 <- dat2 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat3 <- dat3 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+
+dat4<-dat4[,c(1,3,4,6,9,111)]
+names(dat4)[[1]]<-c("IDs")
+
+meta1<- dat4 %>% filter(IDs %in% dat1$IDs)
+meta2<- dat4 %>% filter(IDs %in% dat2$IDs)
+meta3<- dat4 %>% filter(IDs %in% dat3$IDs)
+
+dat1 <- merge(meta1, dat1, by = "IDs", all.x = TRUE)
+dat2 <- merge(meta2, dat2, by = "IDs", all.x = TRUE)
+dat3 <- merge(meta3, dat3, by = "IDs", all.x = TRUE)
+
+df1 <- dat1[!is.na(dat1[,4]), ]
+df2 <- dat2[!is.na(dat2[,4]), ]
+df3 <- dat3[!is.na(dat3[,4]), ]
+
+df1 <- df1 %>% distinct(IDs, .keep_all = TRUE)
+df2 <- df2 %>% distinct(IDs, .keep_all = TRUE)
+df3 <- df3 %>% distinct(IDs, .keep_all = TRUE)
+
+
+df1<-subset(df1,Diagnosis!="UC")
+df2<-subset(df2,Diagnosis!="UC")
+df3<-subset(df3,Diagnosis!="UC")
+
+df1<-subset(df1,Diagnosis!="UC_PSC")
+df2<-subset(df2,Diagnosis!="UC_PSC")
+df3<-subset(df3,Diagnosis!="UC_PSC")
+
+taxa1<-df1[,-c(1:7)]
+taxa2<-df2[,-c(1:7)]
+taxa3<-df3[,-c(1:7)]
+
+meta1<-df1[,c(1:7)]
+meta2<-df2[,c(1:7)]
+meta3<-df3[,c(1:7)]
+
+taxa1 <- taxa1[rowSums(taxa1 != 0) > 0, ]
+taxa2 <- taxa2[rowSums(taxa2 != 0) > 0, ]
+taxa3 <- taxa3[rowSums(taxa3 != 0) > 0, ]
+
+mat1 <- decostand(taxa1, "rclr")
+mat2 <- decostand(taxa2, "rclr")
+mat3 <- decostand(taxa3, "rclr")
+
+AD1<-vegdist(mat1,method="euclidean") 
+AD2<-vegdist(mat2,method="euclidean") 
+AD3<-vegdist(mat3,method="euclidean") 
+
+dis1 <-as.dist(as.matrix(AD1))
+dis2 <-as.dist(as.matrix(AD2))
+dis3 <-as.dist(as.matrix(AD3))
+
+dist1 <-as.matrix(dis1)
+dist2 <-as.matrix(dis2)
+dist3 <-as.matrix(dis3)
+
+colnames(dist1)<-meta1$IDs
+colnames(dist2)<-meta2$IDs
+colnames(dist3)<-meta3$IDs
+
+row.names(dist1)<-meta1$IDs
+row.names(dist2)<-meta2$IDs
+row.names(dist3)<-meta3$IDs
+
+dist1[lower.tri(dist1)]=NA
+dist2[lower.tri(dist2)]=NA
+dist3[lower.tri(dist3)]=NA
+
+#data format transfer
+AD1<- melt(dist1, id.var = "subject1",variable.name = "subject2", value.name = "AD")
+AD2<- melt(dist2, id.var = "subject1",variable.name = "subject2", value.name = "AD")
+AD3<- melt(dist3, id.var = "subject1",variable.name = "subject2", value.name = "AD")
+
+# 
+AD1<-AD1[which(AD1$AD!="0"&AD1$AD!="NA"),]
+AD2<-AD2[which(AD2$AD!="0"&AD2$AD!="NA"),]
+AD3<-AD3[which(AD3$AD!="0"&AD3$AD!="NA"),]
+
+meta1<-meta1[,c(1,4,6)]
+meta2<-meta2[,c(1,4,6)]
+meta3<-meta3[,c(1,4,6)]
+
+meta1 <- meta1 %>% filter(!is.na(Smoking))
+meta2 <- meta2 %>% filter(!is.na(Smoking))
+meta3 <- meta3 %>% filter(!is.na(Smoking))
+
+names(AD1)[1]<-c("IDs")
+names(AD2)[1]<-c("IDs")  
+names(AD3)[1]<-c("IDs")  
+
+AD1 <- merge(meta1, AD1, by = "IDs", all.x = TRUE)  
+AD2 <- merge(meta2, AD2, by = "IDs", all.x = TRUE)   
+AD3 <- merge(meta3, AD3, by = "IDs", all.x = TRUE)   
+
+names(AD1)<-c("ID1","Diagnosis1","Smoking1","IDs","AD")
+names(AD2)<-c("ID1","Diagnosis1","Smoking1","IDs","AD")
+names(AD3)<-c("ID1","Diagnosis1","Smoking1","IDs","AD")
+
+AD1 <- merge(meta1, AD1, by = "IDs", all.x = TRUE)  
+AD2 <- merge(meta2, AD2, by = "IDs", all.x = TRUE)   
+AD3 <- merge(meta3, AD3, by = "IDs", all.x = TRUE)   
+
+names(AD1)<-c("ID1","Diagnosis1","Smoking1","ID2","Diagnosis2","Smoking2","AD")
+names(AD2)<-c("ID1","Diagnosis1","Smoking1","ID2","Diagnosis2","Smoking2","AD")
+names(AD3)<-c("ID1","Diagnosis1","Smoking1","ID2","Diagnosis2","Smoking2","AD")
+
+AD1 <- AD1 %>% filter(!is.na(AD))
+AD2 <- AD2 %>% filter(!is.na(AD))
+AD3 <- AD3 %>% filter(!is.na(AD))
+
+AD1_subset <- AD1[(AD1$Diagnosis1 %in% c("CTRL", "CD")) & (AD1$Diagnosis2 %in% c("CTRL", "CD")), ]
+AD2_subset <- AD2[(AD2$Diagnosis1 %in% c("CTRL", "CD")) & (AD2$Diagnosis2 %in% c("CTRL", "CD")), ]
+AD3_subset <- AD3[(AD3$Diagnosis1 %in% c("CTRL", "CD")) & (AD3$Diagnosis2 %in% c("CTRL", "CD")), ]
+
+AD1_subset <- AD1_subset[!(AD1_subset$Diagnosis1 == "CTRL" & AD1_subset$Diagnosis2 == "CTRL") & 
+         !(AD1_subset$Diagnosis1 == "CD" & AD1_subset$Diagnosis2 == "CD"), ]
+AD2_subset <- AD2_subset[!(AD2_subset$Diagnosis1 == "CTRL" & AD2_subset$Diagnosis2 == "CTRL") & 
+         !(AD2_subset$Diagnosis1 == "CD" & AD2_subset$Diagnosis2 == "CD"), ]
+AD3_subset <- AD3_subset[!(AD3_subset$Diagnosis1 == "CTRL" & AD3_subset$Diagnosis2 == "CTRL") & 
+         !(AD3_subset$Diagnosis1 == "CD" & AD3_subset$Diagnosis2 == "CD"), ]
+
+
+Ad1_d1<-subset(AD1_subset, Diagnosis1=="CTRL")
+Ad1_d2<-subset(AD1_subset, Diagnosis2=="CTRL")
+
+Ad2_d1<-subset(AD2_subset, Diagnosis1=="CTRL")
+Ad2_d2<-subset(AD2_subset, Diagnosis2=="CTRL")
+
+Ad3_d1<-subset(AD3_subset, Diagnosis1=="CTRL")
+Ad3_d2<-subset(AD3_subset, Diagnosis2=="CTRL")
+
+
+Former_Ad1_d1<-subset(Ad1_d1, Smoking1=="Former")
+Smoker_Ad1_d1<-subset(Ad1_d1, Smoking1=="Smoker")
+Never_Ad1_d1<-subset(Ad1_d1, Smoking1=="Never")
+
+Former_Ad2_d1<-subset(Ad2_d1, Smoking1=="Former")
+Smoker_Ad2_d1<-subset(Ad2_d1, Smoking1=="Smoker")
+Never_Ad2_d1<-subset(Ad2_d1, Smoking1=="Never")
+
+Former_Ad3_d1<-subset(Ad3_d1, Smoking1=="Former")
+Smoker_Ad3_d1<-subset(Ad3_d1, Smoking1=="Smoker")
+Never_Ad3_d1<-subset(Ad3_d1, Smoking1=="Never")
+
+
+Former_Ad1_d2<-subset(Ad1_d2, Smoking2=="Former")
+Smoker_Ad1_d2<-subset(Ad1_d2, Smoking2=="Smoker")
+Never_Ad1_d2<-subset(Ad1_d2, Smoking2=="Never")
+
+Former_Ad2_d2<-subset(Ad2_d2, Smoking2=="Former")
+Smoker_Ad2_d2<-subset(Ad2_d2, Smoking2=="Smoker")
+Never_Ad2_d2<-subset(Ad2_d2, Smoking2=="Never")
+
+Former_Ad3_d2<-subset(Ad3_d2, Smoking2=="Former")
+Smoker_Ad3_d2<-subset(Ad3_d2, Smoking2=="Smoker")
+Never_Ad3_d2<-subset(Ad3_d2, Smoking2=="Never")
+
+
+Former_Ad1<-rbind(Former_Ad1_d1, Former_Ad1_d2)
+Smoker_Ad1<-rbind(Smoker_Ad1_d1, Smoker_Ad1_d2)
+Never_Ad1<-rbind(Never_Ad1_d1, Never_Ad1_d2)
+
+Former_Ad2<-rbind(Former_Ad2_d1, Former_Ad2_d2)
+Smoker_Ad2<-rbind(Smoker_Ad2_d1, Smoker_Ad2_d2)
+Never_Ad2<-rbind(Never_Ad2_d1, Never_Ad2_d2)
+
+Former_Ad3<-rbind(Former_Ad3_d1, Former_Ad3_d2)
+Smoker_Ad3<-rbind(Smoker_Ad3_d1, Smoker_Ad3_d2)
+Never_Ad3<-rbind(Never_Ad3_d1, Never_Ad3_d2)
+
+AD1_res<-Former_Ad1[,c(1,7)]
+AD1_res$Index<-"HC_fs"
+AD1_res<-AD1_res[,-1]
+
+AD2_res<-Former_Ad2[,c(1,7)]
+AD2_res$Index<-"HC_fs"
+AD2_res<-AD2_res[,-1]
+
+AD3_res<-Former_Ad3[,c(1,7)]
+AD3_res$Index<-"HC_fs"
+AD3_res<-AD3_res[,-1]
+
+
+AD1_res2<-Smoker_Ad1[,c(1,7)]
+AD1_res2$Index<-"HC_cs"
+AD1_res2<-AD1_res2[,-1]
+
+AD2_res2<-Smoker_Ad2[,c(1,7)]
+AD2_res2$Index<-"HC_cs"
+AD2_res2<-AD2_res2[,-1]
+
+AD3_res2<-Smoker_Ad3[,c(1,7)]
+AD3_res2$Index<-"HC_cs"
+AD3_res2<-AD3_res2[,-1]
+
+
+AD1_res3<-Never_Ad1[,c(1,7)]
+AD1_res3$Index<-"HC_ns"
+AD1_res3<-AD1_res3[,-1]
+
+AD2_res3<-Never_Ad2[,c(1,7)]
+AD2_res3$Index<-"HC_ns"
+AD2_res3<-AD2_res3[,-1]
+
+AD3_res3<-Never_Ad3[,c(1,7)]
+AD3_res3$Index<-"HC_ns"
+AD3_res3<-AD3_res3[,-1]
+
+
+AD1_final<-rbind(AD1_res, AD1_res2, AD1_res3)
+AD2_final<-rbind(AD2_res, AD2_res2, AD2_res3)
+AD3_final<-rbind(AD3_res, AD3_res2, AD3_res3)
+
+AD1_final$Index <- as.factor(AD1_final$Index)
+AD2_final$Index <- as.factor(AD2_final$Index)
+AD3_final$Index <- as.factor(AD3_final$Index)
+
+my_comparisons <- list(c("HC_fs", "HC_ns"),c("HC_ns", "HC_cs"),c("HC_fs", "HC_cs"))
+
+
+p01 <- ggplot(data = AD1_final, aes(x = Index, y = AD, fill = Index))
+p01 <- p01 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p01 <- p01 + geom_boxplot(aes(fill = Index), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p01 <- p01 + geom_jitter(aes(x = as.numeric(Index) + 0.15), width = .03, height = 0, alpha = 0.02) 
+p01 <- p01 + theme_bw() 
+p01 <- p01 + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5),
+    plot.title = element_text(size = 10, hjust = 0.5)) 
+p01 <- p01 + scale_fill_brewer(palette = "Paired") 
+p01 <- p01 + ylab("Aitchison distance") 
+p01 <- p01 + xlab("Index") 
+p01 <- p01 + theme(legend.position = "none") 
+p01 <- p01 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test")
+p01 <- p01 + ggtitle("Saliva")
+
+p02 <- ggplot(data = AD2_final, aes(x = Index, y = AD, fill = Index))
+p02 <- p02 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p02 <- p02 + geom_boxplot(aes(fill = Index), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p02 <- p02 + geom_jitter(aes(x = as.numeric(Index) + 0.15), width = .03, height = 0, alpha = 0.02) 
+p02 <- p02 + theme_bw() 
+p02 <- p02 + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5), plot.title = element_text(size = 10, hjust = 0.5)) 
+p02 <- p02 + scale_fill_brewer(palette = "Paired") 
+p02 <- p02 + ylab("Aitchison distance") 
+p02 <- p02 + xlab("Index") 
+p02 <- p02 + theme(legend.position = "none") 
+p02 <- p02 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test")
+p02 <- p02 + ggtitle("Tongue")
+
+p03 <- ggplot(data = AD3_final, aes(x = Index, y = AD, fill = Index))
+p03 <- p03 + stat_halfeye(adjust = .5, width = .6, .width = 0, justification = -.3, point_colour = NA) 
+p03 <- p03 + geom_boxplot(aes(fill = Index), width = .12, outlier.shape = NA, position = position_dodge(width = 0.7)) 
+p03 <- p03 + geom_jitter(aes(x = as.numeric(Index) + 0.15), width = .03, height = 0, alpha = 0.02) 
+p03 <- p03 + theme_bw() 
+p03 <- p03 + theme(
+    plot.background = element_blank(),
+    axis.text.x = element_text(colour = "black", family = "Arial", size = 10),
+    axis.text.y = element_text(colour = "black", family = "Arial", size = 10, face = "plain"),
+    axis.title.x = element_text(family = "Arial", size = 12, face = "plain"),
+    axis.title.y = element_text(family = "Arial", size = 12, face = "plain"),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black", linewidth = 0.3),
+    legend.text = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    legend.title = element_text(face = "italic", family = "Arial", colour = "black", size = 6),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(colour = "black", linewidth = 0.5), plot.title = element_text(size = 10, hjust = 0.5)) 
+p03 <- p03 + scale_fill_brewer(palette = "Paired") 
+p03 <- p03 + ylab("Aitchison distance") 
+p03 <- p03 + xlab("Index") 
+p03 <- p03 + theme(legend.position = "none") 
+p03 <- p03 + stat_compare_means(comparisons = my_comparisons, label = "p.format", size = 2.5, method = "wilcox.test")
+p03 <- p03 + ggtitle("Stool")
+
+
+####### differential taxa on CD and controls with different smoking status #####################
+
+library(vegan)
+library(ape)
+library(ggplot2)
+library(ggpubr)
+library(tidyverse)
+library(readxl)
+library(cowplot)
+library(reshape2)
+library(extrafont)
+library(ggdist)
+library(dplyr)
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Microbiome/Translocation")
+Res1 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/ORCA_microbiome_all.xlsx"
+Res2 <- "/Users/shanlinke/HMS_shanlin/Project/IBD/Data/Data_pool/Orca_Metadata_Full.xlsx"
+
+dat1 <- read_excel(path = Res1,sheet = "Species_saliva")
+dat2 <- read_excel(path = Res1,sheet = "Species_tongue")
+dat3 <- read_excel(path = Res1,sheet = "Species_fecal")
+dat4 <- read_excel(path = Res2,sheet = "ORCA_meta_final")
+dat5 <- read_excel(path = Res1,sheet = "Taxonomy")
+
+dat1 <- dat1 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat2 <- dat2 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+dat3 <- dat3 %>% dplyr::mutate(IDs = sub("_.*", "", ID)) %>% dplyr::select(IDs, everything())
+
+dat4<-dat4[,c(1,3,4,6,9,111)]
+names(dat4)[[1]]<-c("IDs")
+
+meta1<- dat4 %>% filter(IDs %in% dat1$IDs)
+meta2<- dat4 %>% filter(IDs %in% dat2$IDs)
+meta3<- dat4 %>% filter(IDs %in% dat3$IDs)
+
+dat1 <- merge(meta1, dat1, by = "IDs", all.x = TRUE)
+dat2 <- merge(meta2, dat2, by = "IDs", all.x = TRUE)
+dat3 <- merge(meta3, dat3, by = "IDs", all.x = TRUE)
+
+df1 <- dat1[!is.na(dat1[,4]), ]
+df2 <- dat2[!is.na(dat2[,4]), ]
+df3 <- dat3[!is.na(dat3[,4]), ]
+
+df1 <- df1 %>% distinct(IDs, .keep_all = TRUE)
+df2 <- df2 %>% distinct(IDs, .keep_all = TRUE)
+df3 <- df3 %>% distinct(IDs, .keep_all = TRUE)
+
+
+df1<-subset(df1,Diagnosis!="UC")
+df2<-subset(df2,Diagnosis!="UC")
+df3<-subset(df3,Diagnosis!="UC")
+
+df1<-subset(df1,Diagnosis!="UC_PSC")
+df2<-subset(df2,Diagnosis!="UC_PSC")
+df3<-subset(df3,Diagnosis!="UC_PSC")
+
+taxa1<-df1[,-c(1:7)]
+taxa2<-df2[,-c(1:7)]
+taxa3<-df3[,-c(1:7)]
+
+meta1<-df1[,c(1:7)]
+meta2<-df2[,c(1:7)]
+meta3<-df3[,c(1:7)]
+
+taxa1 <- taxa1[rowSums(taxa1 != 0) > 0, ]
+taxa2 <- taxa2[rowSums(taxa2 != 0) > 0, ]
+taxa3 <- taxa3[rowSums(taxa3 != 0) > 0, ]
+
+species1<-cbind(meta1, taxa1)
+species2<-cbind(meta2, taxa2)
+species3<-cbind(meta3, taxa3)
+
+Con1<-subset(species1,Diagnosis=="CTRL")
+Con2<-subset(species2,Diagnosis=="CTRL")
+Con3<-subset(species3,Diagnosis=="CTRL")
+
+con1_F<-subset(Con1,Smoking=="Former")
+con1_S<-subset(Con1,Smoking=="Smoker")
+con1_N<-subset(Con1,Smoking=="Never")
+
+con2_F<-subset(Con2,Smoking=="Former")
+con2_S<-subset(Con2,Smoking=="Smoker")
+con2_N<-subset(Con2,Smoking=="Never")
+
+con3_F<-subset(Con3,Smoking=="Former")
+con3_S<-subset(Con3,Smoking=="Smoker")
+con3_N<-subset(Con3,Smoking=="Never")
+
+CD1<-subset(species1,Diagnosis=="CD")
+CD2<-subset(species2,Diagnosis=="CD")
+CD3<-subset(species3,Diagnosis=="CD")
+
+CD_PSC1<-subset(species1,Diagnosis=="CD_PSC")
+CD_PSC2<-subset(species2,Diagnosis=="CD_PSC")
+CD_PSC3<-subset(species3,Diagnosis=="CD_PSC")
+
+##form different comparisons
+com1<-rbind(con1_F, CD1)
+com2<-rbind(con1_S, CD1)
+com3<-rbind(con1_N, CD1)
+com4<-rbind(con1_F, CD_PSC1)
+com5<-rbind(con1_S, CD_PSC1)
+com6<-rbind(con1_N, CD_PSC1)
+
+com7<-rbind(con2_F, CD2)
+com8<-rbind(con2_S, CD2)
+com9<-rbind(con2_N, CD2)
+com10<-rbind(con2_F, CD_PSC2)
+com11<-rbind(con2_S, CD_PSC2)
+com12<-rbind(con2_N, CD_PSC2)
+
+com13<-rbind(con3_F, CD3)
+com14<-rbind(con3_S, CD3)
+com15<-rbind(con3_N, CD3)
+com16<-rbind(con3_F, CD_PSC3)
+com17<-rbind(con3_S, CD_PSC3)
+com18<-rbind(con3_N, CD_PSC3)
+
+species_list<-list(com1, com2, com3, com4, com5, com6, com7,com8,com9, com10,com11, com12, com13, com14, com15, com16, com17,com18)
+
+
+##### maaslin2 
+for (i in 1:length(species_list)){
+  table<-species_list[[i]]
+  table <- table %>% distinct(IDs, .keep_all = TRUE)
+  table <- table %>% column_to_rownames(var = "IDs")
+  meta<-table[,c(1:6)]
+  species<-table[,-c(1:6)]
+  species<-species[colSums(species!=0) >= 1]
+  set.seed(123)
+  setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/CD_Con")
+  fit_data = Maaslin2(
+  input_data = species,
+  input_metadata = meta,
+  output = paste0("IBD_maaslin_species_CD_CON", i),
+  fixed_effects = c("Diagnosis","Age","Gender"))
+}
+
+
+###################### load significant results ######################
+result1<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/CD_Con/IBD_maaslin_species_CD_CON1/all_results.tsv", header=T)
+result2<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/CD_Con/IBD_maaslin_species_CD_CON2/all_results.tsv", header=T)
+result3<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/CD_Con/IBD_maaslin_species_CD_CON3/all_results.tsv", header=T)
+result4<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/CD_Con/IBD_maaslin_species_CD_CON7/all_results.tsv", header=T)
+result5<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/CD_Con/IBD_maaslin_species_CD_CON8/all_results.tsv", header=T)
+result6<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/CD_Con/IBD_maaslin_species_CD_CON9/all_results.tsv", header=T)
+result7<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/CD_Con/IBD_maaslin_species_CD_CON13/all_results.tsv", header=T)
+result8<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/CD_Con/IBD_maaslin_species_CD_CON14/all_results.tsv", header=T)
+result9<-read.table("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/CD_Con/IBD_maaslin_species_CD_CON15/all_results.tsv", header=T)
+
+result1<-subset(result1, metadata=="Diagnosis")
+result2<-subset(result2, metadata=="Diagnosis")
+result3<-subset(result3, metadata=="Diagnosis")
+result4<-subset(result4, metadata=="Diagnosis")
+result5<-subset(result5, metadata=="Diagnosis")
+result6<-subset(result6, metadata=="Diagnosis")
+
+
+sig1 <- result1[result1$qval < 0.25, ]
+sig2 <- result2[result2$qval < 0.25, ]
+sig3 <- result3[result3$qval < 0.25, ]
+sig4 <- result4[result4$qval < 0.25, ]
+sig5 <- result5[result5$qval < 0.25, ]
+sig6 <- result6[result6$qval < 0.25, ]
+
+
+sign_species<-rbind(sig1, sig2,sig3,sig4,sig5,sig6)
+sign_species<-unique(sign_species$feature)
+
+res1 <- result1[result1$feature %in% sign_species, ]
+res2 <- result2[result2$feature %in% sign_species, ]
+res3 <- result3[result3$feature %in% sign_species, ]
+res4 <- result4[result4$feature %in% sign_species, ]
+res5 <- result5[result5$feature %in% sign_species, ]
+res6 <- result6[result6$feature %in% sign_species, ]
+
+
+res1 <- res1[,c(1,3,4,8,9)]
+res2 <- res2[,c(1,3,4,8,9)]
+res3 <- res3[,c(1,3,4,8,9)]
+res4 <- res4[,c(1,3,4,8,9)]
+res5 <- res5[,c(1,3,4,8,9)]
+res6 <- res6[,c(1,3,4,8,9)]
+
+
+res<-list(res1,res2,res3,res4,res5,res6)
+res_aligned<-list()
+
+for (i in 1:6){
+  df<-res[[i]]
+  aligned <- data.frame(feature = sign_species,value = 0,coef = 0,pval = 1,qval = 1)
+  for (species in aligned$feature) {
+  match_row <- df[df$feature == species, ]
+  if (nrow(match_row) > 0) {
+    aligned[aligned$feature == species, 2:5] <- match_row[1, 2:5]
+  }
+  res_aligned[[i]]<-aligned
+}
+}
+
+#saliva
+sa_res1<-res_aligned[[1]]
+sa_res2<-res_aligned[[2]]
+sa_res3<-res_aligned[[3]]
+
+sa_res1$Type<-c("HC_fs")
+sa_res2$Type<-c("HC_cs")
+sa_res3$Type<-c("HC_ns")
+
+to_res1<-res_aligned[[4]]
+to_res2<-res_aligned[[5]]
+to_res3<-res_aligned[[6]]
+
+to_res1$Type<-c("HC_fs")
+to_res2$Type<-c("HC_cs")
+to_res3$Type<-c("HC_ns")
+
+
+sa_res<-rbind(sa_res1,sa_res2,sa_res3)
+to_res<-rbind(to_res1,to_res2,to_res3)
+
+sa_res$Log<-(-log(sa_res$qval))
+to_res$Log<-(-log(to_res$qval))
+
+sa_res$label <- ifelse(sa_res$coef > 0, "P", ifelse(sa_res$coef < 0, "N", "Z"))
+to_res$label <- ifelse(to_res$coef > 0, "P", ifelse(to_res$coef < 0, "N", "Z"))
+
+
+sa_res$feature <- sub("^s__", "", sa_res$feature)
+to_res$feature <- sub("^s__", "", to_res$feature)
+
+
+color_palette<-c("#1B9E77","#D95F02","#F9F9F9")
+
+#########ggplot2
+p04 <- ggplot(data = sa_res, aes(x=Type, y=feature))
+p04 <- p04 + geom_point(aes(color = label,size = Log), alpha = 0.9)
+p04 <- p04 + geom_text(data = subset(sa_res, qval <= 0.25), aes(label = "*"), color = "white", size = 4,nudge_x = 0, nudge_y = -0.2)
+p04 <- p04 + scale_size(range = c(0.5,5))
+p04 <- p04 + scale_color_manual(values = color_palette)
+p04 <- p04 + theme_light()
+p04 <- p04 + theme(axis.text.x=element_text(angle = 30, hjust = 1,colour="black",family="Arial",size=8,face="plain"), #设置x轴刻度标签的字体显示倾斜角度为15度，并向下调整1(hjust = 1)，字体簇为Arial大
+                   axis.text.y=element_text(colour="black",family="Arial",size=8,face="italic"), #设置y轴刻度标签的字体簇，字体大小，字体样式为plain
+                   axis.title.y=element_text(family="Arial",size = 12,face="plain"), #设置y轴标题的字体属性
+                   axis.title.x=element_text(family="Arial",size = 12,face="plain"),
+                   panel.border = element_rect(colour = "black", fill=NA, size=0.5),axis.line = element_line(colour = "black",size=0.3), #去除默认填充的灰色，并将x=0轴和y=0轴加粗显示(size=1)
+                   legend.text=element_text(face="plain", family="Arial", colour="black",  #设置图例的子标题的字体属性
+                                            size=6),
+                   legend.title=element_text(face="plain", family="Arial", colour="black", #设置图例的总标题的字体属性
+                                             size=6),   #不显示网格线
+                   panel.grid.minor = element_blank(),
+                   panel.grid.major = element_line(color = "gray90", size = 0.01),
+                   panel.background = element_blank(), plot.title = element_text(size = 10, hjust = 0.5))
+p04 <- p04 + ylab(NULL)
+p04 <- p04 + xlab(NULL)
+p04 <- p04 + theme(legend.position = "none") 
+p04 <- p04 + ggtitle("Saliva")
+
+p05 <- ggplot(data = to_res, aes(x=Type, y=feature))
+p05 <- p05 + geom_point(aes(color = label,size = Log), alpha = 0.9)
+p05 <- p05 + geom_text(data = subset(to_res, qval <= 0.25), aes(label = "*"), color = "white", size = 4,nudge_x = 0, nudge_y = -0.2)
+p05 <- p05 + scale_size(range = c(0.5, 5))
+p05 <- p05 + scale_color_manual(values = color_palette)
+p05 <- p05 + theme_light()
+p05 <- p05 + theme(axis.text.x=element_text(angle = 30, hjust = 1,colour="black",family="Arial",size=8,face="plain"), #设置x轴刻度标签的字体显示倾斜角度为15度，并向下调整1(hjust = 1)，字体簇为Arial大
+                   axis.text.y=element_blank(), #设置y轴刻度标签的字体簇，字体大小，字体样式为plain
+                   axis.title.y=element_text(family="Arial",size = 12,face="plain"), #设置y轴标题的字体属性
+                   axis.title.x=element_text(family="Arial",size = 12,face="plain"),
+                   panel.border = element_rect(colour = "black", fill=NA, size=0.5),axis.line = element_line(colour = "black",size=0.3), #去除默认填充的灰色，并将x=0轴和y=0轴加粗显示(size=1)
+                   legend.text=element_text(face="plain", family="Arial", colour="black",  #设置图例的子标题的字体属性
+                                            size=6),
+                   legend.title=element_text(face="plain", family="Arial", colour="black", #设置图例的总标题的字体属性
+                                             size=6),   #不显示网格线
+                   panel.grid.minor = element_blank(),
+                   panel.grid.major = element_line(color = "gray90", size = 0.01),
+                   panel.background = element_blank(), plot.title = element_text(size = 10, hjust = 0.5))
+p05 <- p05 + ylab(NULL)
+p05 <- p05 + xlab(NULL)
+#p05 <- p05 + coord_flip()
+p05 <- p05 + theme(legend.key.size = unit(0.3, 'cm'))
+p05 <- p05 + ggtitle("Tongue")
+
+
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/Species")
+
+plt1 <- plot_grid(p01, p02,p03, ncol=1,labels=c("a","b","c"),label_size = 12, label_fontface = "bold")
+plt2 <- plot_grid(p04, p05, ncol=1,labels=c("d"," "),label_size = 12, label_fontface = "bold")
+plt3 <- plot_grid(plt1, plt2,ncol=2,labels=c(" "," "))
+
+setwd("/Users/shanlinke/HMS_shanlin/Project/IBD/Analysis/Smoking/CD_Con")
+save_plot("IBD_Fig6_v2.pdf", plt3, base_width =12,base_height =8)
+
+
+
+```
+
